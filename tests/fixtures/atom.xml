@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Example SaaS Changelog</title>
+  <entry>
+    <title>表計算ツールに関数の説明を生成する機能</title>
+    <link href="https://b.example/changelog/formula-help"/>
+    <published>2026-12-13T08:00:00Z</published>
+    <summary>表計算の数式を選ぶと、その意味をAIが日本語で説明します。対象は有料プランの全ユーザーです。</summary>
+  </entry>
+  <entry>
+    <title>管理者向けにAI機能の利用ログを提供</title>
+    <link href="https://b.example/changelog/ai-audit-log"/>
+    <updated>2026-12-12T08:00:00Z</updated>
+    <summary>管理者は、社内でAI機能がいつ誰に使われたかを確認できるようになりました。ログの保存期間は90日です。</summary>
+  </entry>
+</feed>

@@ -1,0 +1,55 @@
+# 緊急停止・再開・状態確認のボタン（GitHub の Actions 画面から実行）
+name: control
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "stop=緊急停止 / resume=再開 / health=状態確認 / budget=予算確認"
+        required: true
+        type: choice
+        options: [health, budget, stop, resume]
+      reason:
+        description: "停止理由（stop のときだけ）"
+        required: false
+        default: "手動停止"
+
+concurrency:
+  group: aimedia-state
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: 実行
+        env:
+          WP_BASE_URL: ${{ secrets.WP_BASE_URL }}
+          WP_USERNAME: ${{ secrets.WP_USERNAME }}
+          WP_APP_PASSWORD: ${{ secrets.WP_APP_PASSWORD }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          LLM_MODE: ${{ vars.LLM_MODE || 'live' }}
+          AUTOMATION_ENABLED: ${{ vars.AUTOMATION_ENABLED || 'true' }}
+        run: |
+          if [ "${{ inputs.action }}" = "stop" ]; then
+            python -m aimedia stop "${{ inputs.reason }}"
+          else
+            python -m aimedia ${{ inputs.action }}
+          fi
+      - name: 保存
+        if: inputs.action == 'stop' || inputs.action == 'resume'
+        run: |
+          git config user.name "aimedia-bot"
+          git config user.email "aimedia-bot@users.noreply.github.com"
+          git add -A STOP data 2>/dev/null || true
+          git commit -m "control: ${{ inputs.action }}" || echo "変更なし"
+          git pull --rebase --autostash && git push

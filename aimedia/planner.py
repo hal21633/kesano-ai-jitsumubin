@@ -1,0 +1,83 @@
+"""Agent 02/04: 市場調査・記事企画。候補を作り、ルールで採点して1本選ぶ。"""
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta
+
+from .config import Config
+from .db import DB, JST, now_iso
+from .llm import LLM
+from .prompts import extract_json, load_prompt, materials_block
+from .textutil import similarity
+
+
+class Planner:
+    def __init__(self, cfg: Config, db: DB, llm: LLM):
+        self.cfg, self.db, self.llm = cfg, db, llm
+
+    def fresh_items(self, limit: int = 25):
+        days = int(self.cfg.s("planning.lookback_days", 7))
+        since = (datetime.now(JST) - timedelta(days=days)).isoformat()
+        return self.db.query(
+            "SELECT * FROM source_items WHERE used=0 AND trust<=2 AND fetched_at>=? "
+            "ORDER BY COALESCE(published_at, fetched_at) DESC LIMIT ?", (since, limit))
+
+    def past_titles(self, limit: int = 60) -> list[str]:
+        return [r["title"] for r in self.db.query(
+            "SELECT title FROM articles ORDER BY id DESC LIMIT ?", (limit,))]
+
+    def category_weights(self) -> dict[str, float]:
+        raw = self.db.kv_get("category_weights")
+        return json.loads(raw) if raw else {}
+
+    def score(self, c: dict, past: list[str]) -> float:
+        base = (c.get("reader_value", 1) * 0.4 + c.get("evidence_strength", 1) * 0.4
+                + c.get("monetization_fit", 1) * 0.2) * 20  # 0-100
+        dup = max((similarity(c.get("title", ""), t) for t in past), default=0.0)
+        weight = self.category_weights().get(c.get("category", ""), 1.0)
+        return round(base * weight * (1 - dup), 2)
+
+    def plan(self) -> dict | None:
+        items = self.fresh_items()
+        if len(items) < int(self.cfg.s("quality.min_sources", 2)):
+            self.db.event("info", "plan", f"新しい一次情報が不足（{len(items)}件）のため本日は企画しません")
+            return None
+        past = self.past_titles()
+        prompt = load_prompt(
+            self.cfg, "planner",
+            n=int(self.cfg.s("planning.candidates_per_day", 5)),
+            categories=" / ".join(self.cfg.s("planning.categories", [])),
+            past_titles="\n".join(f"- {t}" for t in past) or "（なし）",
+            materials=materials_block(items),
+        )
+        raw = self.llm.complete("planner", "light", "あなたは慎重な編集者です。JSONのみ出力します。", prompt)
+        try:
+            cands = extract_json(raw).get("candidates", [])
+        except (ValueError, json.JSONDecodeError):
+            self.db.event("warn", "plan", "企画JSONの解析に失敗")
+            return None
+
+        valid_ids = {it["id"] for it in items}
+        min_src = int(self.cfg.s("quality.min_sources", 2))
+        allow_paid = float(self.cfg.s("planning.paid_ratio_target", 0)) > 0
+        scored = []
+        for c in cands:
+            ids = [int(i) for i in c.get("item_ids", []) if str(i).isdigit() and int(i) in valid_ids]
+            if len(ids) < min_src:
+                continue  # 根拠資料が足りない候補は捨てる
+            c["item_ids"] = ids
+            if c.get("tier") != "paid" or not allow_paid:
+                c["tier"] = "free"
+            c["score"] = self.score(c, past)
+            cur = self.db.execute(
+                "INSERT INTO topics(created_at,title,angle,keyword,category,tier,score,item_ids) VALUES(?,?,?,?,?,?,?,?)",
+                (now_iso(), c.get("title", "")[:80], c.get("angle", ""), c.get("keyword", ""),
+                 c.get("category", ""), c["tier"], c["score"], json.dumps(ids)))
+            c["topic_id"] = cur.lastrowid
+            scored.append(c)
+        if not scored:
+            self.db.event("info", "plan", "条件を満たす記事候補がありませんでした")
+            return None
+        best = max(scored, key=lambda x: x["score"])
+        self.db.execute("UPDATE topics SET status='selected' WHERE id=?", (best["topic_id"],))
+        return best

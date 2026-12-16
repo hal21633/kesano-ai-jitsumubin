@@ -1,0 +1,87 @@
+# =============================================================
+# けさのAI実務便自動運営システム 設定ファイル
+# 秘密情報（APIキー・パスワード）はここに書かないこと。
+# 秘密情報は GitHub の Secrets（または .env）に入れます。
+# =============================================================
+
+media:
+  name: "けさのAI実務便"        # 2026-12-17 決定（Web検索・J-PlatPat称呼検索ともに該当なし）
+  tagline: "小さな会社の、AIと業務ツールの「いま使える」更新情報"
+  site_url: ""                  # 例: https://example.jp  （WordPress 開設後に入力）
+  language: ja
+  author_display: "けさのAI実務便 編集部"   # 実名は出さない
+  ai_disclosure: "本記事は公開情報（出典を記載）をもとにAIが下書きし、自動の事実確認を経て掲載しています。"
+
+# ---- 公開設定（本番稼働の「1回だけの承認」はここを publish に変えること） ----
+publish:
+  mode: draft            # draft = WordPress に非公開の下書きで保存 / publish = 自動公開
+  max_per_day: 1         # 1日の公開上限
+  timezone: Asia/Tokyo
+  post_hour: 7           # 予約公開時刻（JST）
+  default_category: "AIツール更新"
+
+# ---- AIモデル（料金は 2026-12 時点で公式ページを確認した値。変更時はここを更新） ----
+models:
+  writer:   { id: claude-opus-5-5,   input_usd_per_mtok: 4.0,  output_usd_per_mtok: 20.0 }
+  reviewer: { id: claude-sonnet-5-5, input_usd_per_mtok: 2.0,  output_usd_per_mtok: 10.0 }
+  light:    { id: claude-haiku-5-5,  input_usd_per_mtok: 0.10, output_usd_per_mtok: 0.50 }
+  max_output_tokens:
+    writer: 6000
+    reviewer: 2500
+    light: 1500
+
+# ---- 予算管理（すべて税込・円） ----
+budget:
+  monthly_limit_jpy: 10000
+  # 為替は安全側に見積もる（実勢より円安で計算）。消費税10%を上乗せ。
+  fx_jpy_per_usd: 165
+  tax_rate: 0.10
+  # 予算全体のうちAPIに使ってよい上限（固定費は fixed_costs に別途登録）
+  api_cap_jpy: 4000
+  warn_ratio: 0.80        # 80% で警告
+  restrict_ratio: 0.90    # 90% で有料モデル（Opus/Sonnet）停止
+  hard_stop_ratio: 0.95   # 95% で全API停止（集計遅延・為替の余裕）
+  daily_cap_jpy: 250      # 1日あたりのAPI上限（暴走防止）
+  max_api_calls_per_run: 12
+  max_retries: 3
+
+# ---- 品質基準 ----
+quality:
+  pass_score: 90
+  max_revisions: 2
+  dup_jaccard_block: 0.45
+  verbatim_run_chars: 60          # 出典と連続一致がこの文字数以上なら転載とみなす
+  min_sources: 2
+  min_chars: 1800
+  max_chars: 7000
+
+# ---- 記事企画 ----
+planning:
+  candidates_per_day: 5
+  lookback_days: 7
+  paid_ratio_target: 0.0          # 1ヶ月目は0（無料記事で母数作り）。2ヶ月目から 0.25 目安
+  categories:
+    - AIツール更新
+    - 業務SaaS更新
+    - 使い方テンプレート
+    - 比較・選び方
+    - ルール・ガイドライン
+
+# ---- 有料部分（codoc）----
+paywall:
+  # manual: 有料記事は常に下書き保存（人が codoc ブロックを入れて公開）
+  # codoc_block: 下の block_markup を本文の区切りに挿入して自動公開
+  mode: manual
+  block_markup: ""                # SETUP_GUIDE.md の手順で1回だけ設定
+
+# ---- 安全装置 ----
+safety:
+  stop_file: STOP                 # リポジトリ直下にこのファイルがあると全停止
+  consecutive_failure_limit: 3
+  reject_streak_limit: 5          # 5回連続で品質不合格なら自動停止して通知
+  lock_stale_minutes: 90
+
+# ---- 通知 ----
+notify:
+  email_enabled: false            # SMTP を設定したら true
+  only_critical: true

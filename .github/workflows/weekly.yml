@@ -1,0 +1,47 @@
+# 毎週月曜 07:13（日本時間）に分析・改善・経営レポート・バックアップ検証を実行します。
+name: weekly
+
+on:
+  schedule:
+    - cron: "13 22 * * 0"   # UTC 日曜 22:13 = JST 月曜 07:13
+  workflow_dispatch: {}
+
+concurrency:
+  group: aimedia-state
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt google-auth
+      - name: 週次処理
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GSC_SERVICE_ACCOUNT_JSON: ${{ secrets.GSC_SERVICE_ACCOUNT_JSON }}
+          GSC_SITE_URL: ${{ secrets.GSC_SITE_URL }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          NOTIFY_TO: ${{ secrets.NOTIFY_TO }}
+          LLM_MODE: ${{ vars.LLM_MODE || 'live' }}
+          AUTOMATION_ENABLED: ${{ vars.AUTOMATION_ENABLED || 'true' }}
+        run: python -m aimedia weekly
+      - name: 状態を保存
+        if: always()
+        run: |
+          git config user.name "aimedia-bot"
+          git config user.email "aimedia-bot@users.noreply.github.com"
+          git add -A data reports backups STOP 2>/dev/null || true
+          git commit -m "weekly: $(date -u +%F)" || echo "変更なし"
+          git pull --rebase --autostash && git push

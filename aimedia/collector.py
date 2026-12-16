@@ -1,0 +1,146 @@
+"""Agent 03: 情報収集担当。公式RSS/Atomから一次情報を集め、出典URL・取得日・公開日を保存する。
+
+- 取得するのは設定済みの公式フィードのみ。
+- robots.txt で禁止されたページ本文は取得しない。
+- CAPTCHA・ログイン・アクセス制限の回避は行わない（失敗したらその情報源は使わない）。
+"""
+from __future__ import annotations
+
+import hashlib
+import sqlite3
+import xml.etree.ElementTree as ET
+from email.utils import parsedate_to_datetime
+from datetime import datetime
+from urllib import robotparser
+from urllib.parse import urlparse
+
+import requests
+
+from .config import Config
+from .db import DB, now_iso
+from .safety import sanitize_untrusted, detect_injection
+
+UA = "KesanoAIJitsumubinBot/0.1 (+contact via site)"
+MAX_BYTES = 2_000_000
+
+
+def _text(el: ET.Element | None) -> str:
+    return (el.text or "").strip() if el is not None else ""
+
+
+def _find(item: ET.Element, *names: str) -> ET.Element | None:
+    for n in names:
+        for child in item.iter():
+            tag = child.tag.split("}")[-1]
+            if tag == n:
+                return child
+    return None
+
+
+def _parse_date(s: str) -> str | None:
+    if not s:
+        return None
+    try:
+        return parsedate_to_datetime(s).isoformat()
+    except (TypeError, ValueError):
+        pass
+    try:
+        return datetime.fromisoformat(s.replace("Z", "+00:00")).isoformat()
+    except ValueError:
+        return None
+
+
+def parse_feed(xml_bytes: bytes) -> list[dict]:
+    """RSS 2.0 / Atom を解析して [{title,url,published,summary}] を返す。"""
+    root = ET.fromstring(xml_bytes)
+    entries = []
+    items = [e for e in root.iter() if e.tag.split("}")[-1] in ("item", "entry")]
+    for it in items:
+        title = _text(_find(it, "title"))
+        link_el = _find(it, "link")
+        url = ""
+        if link_el is not None:
+            url = link_el.get("href") or (link_el.text or "").strip()
+        summary = _text(_find(it, "encoded")) or _text(_find(it, "content")) \
+            or _text(_find(it, "description")) or _text(_find(it, "summary"))
+        published = _parse_date(_text(_find(it, "pubDate", "published", "updated", "date")))
+        if title and url.startswith(("http://", "https://")):
+            entries.append({"title": title, "url": url, "published": published, "summary": summary})
+    return entries
+
+
+class Collector:
+    def __init__(self, cfg: Config, db: DB, session: requests.Session | None = None):
+        self.cfg = cfg
+        self.db = db
+        self.session = session or requests.Session()
+        self.session.headers["User-Agent"] = UA
+        self._robots: dict[str, robotparser.RobotFileParser] = {}
+
+    def _get(self, url: str) -> bytes:
+        r = self.session.get(url, timeout=20, stream=True)
+        r.raise_for_status()
+        data = r.raw.read(MAX_BYTES + 1, decode_content=True) if hasattr(r, "raw") and r.raw else r.content
+        if len(data) > MAX_BYTES:
+            raise ValueError("レスポンスが大きすぎます")
+        return data
+
+    def allowed_by_robots(self, url: str) -> bool:
+        p = urlparse(url)
+        base = f"{p.scheme}://{p.netloc}"
+        if base not in self._robots:
+            rp = robotparser.RobotFileParser()
+            try:
+                txt = self._get(base + "/robots.txt").decode("utf-8", "ignore")
+                rp.parse(txt.splitlines())
+            except Exception:
+                rp.parse([])  # robots.txt が取れない場合はフィード本文のみ使う
+            self._robots[base] = rp
+        return self._robots[base].can_fetch(UA, url)
+
+    def active_sources(self) -> list[dict]:
+        verified = set((self.db.kv_get("verified_sources") or "").split(","))
+        return [s for s in self.cfg.sources if s.get("verified") or s["id"] in verified]
+
+    def check_sources(self) -> dict[str, str]:
+        """各フィードを取得できるか検証し、成功したものだけ有効化する。"""
+        result, ok_ids = {}, []
+        for s in self.cfg.sources:
+            try:
+                entries = parse_feed(self._get(s["url"]))
+                result[s["id"]] = f"OK ({len(entries)}件)"
+                if entries:
+                    ok_ids.append(s["id"])
+            except Exception as e:  # noqa: BLE001
+                result[s["id"]] = f"NG: {type(e).__name__}"
+        self.db.kv_set("verified_sources", ",".join(ok_ids))
+        return result
+
+    def collect(self) -> dict[str, int]:
+        stats = {"new": 0, "dup": 0, "error": 0, "suspicious": 0}
+        for s in self.active_sources():
+            try:
+                entries = parse_feed(self._get(s["url"]))
+            except Exception as e:  # noqa: BLE001
+                stats["error"] += 1
+                self.db.event("warn", "collect", f"{s['id']} 取得失敗: {type(e).__name__}")
+                continue
+            for e in entries[:30]:
+                body = sanitize_untrusted(f"{e['title']}\n{e['summary']}")
+                h = hashlib.sha256(body.encode()).hexdigest()
+                suspicious = bool(detect_injection(body))
+                trust = 9 if suspicious else int(s.get("trust", 3))  # 9 = 企画・根拠に使わない
+                try:
+                    self.db.execute(
+                        "INSERT INTO source_items(source_id,url,title,published_at,fetched_at,content_hash,body_text,trust)"
+                        " VALUES(?,?,?,?,?,?,?,?)",
+                        (s["id"], e["url"], sanitize_untrusted(e["title"], 300), e["published"],
+                         now_iso(), h, body, trust),
+                    )
+                    stats["new"] += 1
+                    if suspicious:  # 記録だけ残し、記事の根拠には使わない
+                        stats["suspicious"] += 1
+                        self.db.event("warn", "injection", f"指示文らしき表現を検出: {e['url']}")
+                except sqlite3.IntegrityError:  # UNIQUE 制約 = 既に取得済み
+                    stats["dup"] += 1
+        return stats

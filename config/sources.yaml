@@ -1,0 +1,34 @@
+# 情報源リスト（公式・一次情報のみ）
+# verified: false の情報源は `python -m aimedia sources-check` が成功するまで使われません。
+# URL は運用開始時に必ず検証します（存在しないフィードは自動で無効化）。
+# 利用規約で自動取得を禁止しているサイトは追加しないこと。
+# trust: 1=公式一次情報 / 2=公的機関・大手報道 / 3=参考（単独では根拠にしない）
+
+sources:
+  - id: openai_news
+    name: OpenAI News
+    url: https://openai.com/news/rss.xml
+    trust: 1
+    verified: false
+  - id: google_ai_blog
+    name: Google The Keyword (AI)
+    url: https://blog.google/technology/ai/rss/
+    trust: 1
+    verified: false
+  - id: github_changelog
+    name: GitHub Changelog
+    url: https://github.blog/changelog/feed/
+    trust: 1
+    verified: false
+  - id: aws_whats_new
+    name: AWS What's New
+    url: https://aws.amazon.com/about-aws/whats-new/recent/feed/
+    trust: 1
+    verified: false
+  - id: msft_japan_news
+    name: Microsoft 日本 ニュースセンター
+    url: https://news.microsoft.com/ja-jp/feed/
+    trust: 1
+    verified: false
+  # 国内の公的機関・SaaS公式のRSSは、URLを公式サイトで確認してから追加してください。
+  # 例: デジタル庁、経済産業省、総務省、freee・マネーフォワード等のお知らせ

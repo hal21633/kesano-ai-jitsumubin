@@ -1,0 +1,182 @@
+
+import pytest
+
+from aimedia import backup as bk
+from aimedia.collector import Collector
+from aimedia.pipeline import Pipeline
+from aimedia.publisher import PublishError, WordPress
+from aimedia.safety import is_stopped
+from aimedia.textutil import md_to_html
+from tests.conftest import FakeResp
+
+
+class FakeWP:
+    """WordPress REST API の最小限の偽物。"""
+    def __init__(self, fail_times=0):
+        self.posts, self.terms, self.headers, self.auth = {}, {}, {}, None
+        self.fail_times = fail_times
+        self.log = []
+
+    def request(self, method, url, params=None, json=None, **kw):
+        self.log.append((method, url))
+        if self.fail_times:
+            self.fail_times -= 1
+            return FakeResp(503)
+        path = url.split("/wp-json/wp/v2", 1)[1]
+        if path == "/users/me":
+            return FakeResp(200, {"slug": "bot", "roles": ["editor"]})
+        if path in ("/categories", "/tags"):
+            if method == "GET":
+                return FakeResp(200, [t for t in self.terms.values() if t["name"] == params["search"]])
+            tid = len(self.terms) + 1
+            self.terms[tid] = {"id": tid, "name": json["name"]}
+            return FakeResp(201, self.terms[tid])
+        if path == "/posts" and method == "GET":
+            return FakeResp(200, [p for p in self.posts.values() if p["slug"] == params["slug"]])
+        if path == "/posts" and method == "POST":
+            pid = len(self.posts) + 100
+            self.posts[pid] = {**json, "id": pid, "link": f"https://site.example/{json['slug']}/"}
+            return FakeResp(201, self.posts[pid])
+        if path.startswith("/posts/"):
+            pid = int(path.split("/")[2])
+            if method == "POST":
+                self.posts[pid].update(json)
+            return FakeResp(200, self.posts[pid])
+        return FakeResp(404)
+
+
+def wp_cfg(cfg):
+    cfg.env.update({"WP_BASE_URL": "https://site.example", "WP_USERNAME": "bot", "WP_APP_PASSWORD": "abcd efgh ijkl"})
+    return cfg
+
+
+def test_wp_requires_https(cfg):
+    wp_cfg(cfg)
+    cfg.env["WP_BASE_URL"] = "http://site.example"
+    with pytest.raises(PublishError):
+        WordPress(cfg)
+
+
+def test_wp_upsert_is_idempotent(cfg):
+    s = FakeWP()
+    wp = WordPress(wp_cfg(cfg), session=s, sleep=lambda _: None)
+    a = wp.upsert_post(slug="x1", title="t", html="<p>a</p>", excerpt="e", status="draft", category="AI", tags=["a"])
+    b = wp.upsert_post(slug="x1", title="t2", html="<p>b</p>", excerpt="e", status="draft", category="AI", tags=["a"])
+    assert a["id"] == b["id"] and len(s.posts) == 1 and s.posts[a["id"]]["title"] == "t2"
+    assert len(s.terms) == 2  # カテゴリ・タグを重複作成しない
+
+
+def test_wp_retry_then_ok(cfg):
+    s = FakeWP(fail_times=2)
+    wp = WordPress(wp_cfg(cfg), session=s, sleep=lambda _: None)
+    assert wp.health()["user"] == "bot"
+
+
+def make_pipeline(cfg, db, feeds, wp=None):
+    return Pipeline(cfg, db, collector=Collector(cfg, db, session=feeds), wp=wp)
+
+
+def test_daily_end_to_end_without_wordpress(cfg, db, feeds):
+    res = make_pipeline(cfg, db, feeds).daily()
+    assert res.status == "ok", res.message
+    art = db.one("SELECT * FROM articles WHERE id=?", (res.article_id,))
+    assert art["status"] == "ready" and art["quality_score"] >= 90
+    assert (cfg.root / "outbox" / f"{art['slug']}.md").exists()
+    assert (cfg.root / "reports" / "dashboard.md").exists()
+    assert "けさのAI実務便" in (cfg.root / "reports" / "dashboard.md").read_text()
+    assert db.scalar("SELECT COUNT(*) FROM article_sources WHERE article_id=?", (art["id"],)) >= 2
+    assert list((cfg.root / "backups").glob("db-*.sqlite.gz"))
+    # 同じ日に2回目 → 上限1本なので作らない
+    res2 = make_pipeline(cfg, db, feeds).daily()
+    assert res2.status == "skipped" and db.scalar("SELECT COUNT(*) FROM articles") == 1
+
+
+def test_daily_posts_draft_to_wordpress(cfg, db, feeds):
+    s = FakeWP()
+    wp = WordPress(wp_cfg(cfg), session=s, sleep=lambda _: None)
+    res = make_pipeline(cfg, db, feeds, wp).daily()
+    assert res.status == "ok", res.message
+    post = next(iter(s.posts.values()))
+    assert post["status"] == "draft"  # 承認前は必ず下書き
+    assert "<h2>" in post["content"] and "AIが下書き" in post["content"]
+    art = db.one("SELECT * FROM articles")
+    assert art["status"] == "draft_posted" and art["wp_post_id"] == post["id"]
+
+
+def test_mock_is_never_published_even_in_publish_mode(cfg, db, feeds):
+    cfg.settings["publish"]["mode"] = "publish"
+    s = FakeWP()
+    res = make_pipeline(cfg, db, feeds, WordPress(wp_cfg(cfg), session=s, sleep=lambda _: None)).daily()
+    assert res.status == "ok"
+    assert next(iter(s.posts.values()))["status"] == "draft"
+
+
+def test_stopped_system_does_nothing(cfg, db, feeds):
+    (cfg.root / "STOP").write_text("x")
+    res = make_pipeline(cfg, db, feeds).daily()
+    assert res.status == "stopped" and db.scalar("SELECT COUNT(*) FROM articles") == 0
+
+
+def test_budget_restriction_skips_generation(cfg, db, feeds):
+    db.execute("INSERT INTO fixed_costs(month,label,amount_jpy) VALUES(strftime('%Y-%m','now','+9 hours'),'server',9100)")
+    res = make_pipeline(cfg, db, feeds).daily()
+    assert res.status == "skipped" and "予算" in res.message
+    assert db.scalar("SELECT COUNT(*) FROM articles") == 0
+
+
+def test_reject_streak_triggers_emergency_stop(cfg, db, feeds, monkeypatch):
+    cfg.settings["safety"]["reject_streak_limit"] = 1
+    import aimedia.mock as m
+    orig = m.mock_response
+    monkeypatch.setattr(m, "mock_response",
+                        lambda a, s, u: orig(a, s, u).replace("## 出典", "導入社数は5,000社。\n## 出典") if a in ("writer", "reviser") else orig(a, s, u))
+    res = make_pipeline(cfg, db, feeds).daily()
+    assert res.status == "skipped"
+    art = db.one("SELECT * FROM articles")
+    assert art["status"] == "rejected" and art["revisions"] == 2  # 修正は最大2回
+    assert is_stopped(cfg)[0]
+
+
+def test_consecutive_failures_stop(cfg, db, feeds):
+    cfg.settings["safety"]["consecutive_failure_limit"] = 2
+    p = make_pipeline(cfg, db, feeds)
+    from aimedia.pipeline import RunResult
+    p._track_failures(RunResult("failed", "x"))
+    assert not is_stopped(cfg)[0]
+    p._track_failures(RunResult("failed", "x"))
+    assert is_stopped(cfg)[0]
+
+
+def test_weekly_runs_and_writes_report(cfg, db, feeds):
+    make_pipeline(cfg, db, feeds).daily()
+    (cfg.root / "data" / "revenue.csv").write_text("date,source,amount_jpy,status,note\n2026-12-10,a8,1200,confirmed,test\n")
+    res = make_pipeline(cfg, db, feeds).weekly()
+    assert res.status == "ok"
+    reps = list((cfg.root / "reports" / "weekly").glob("*.md"))
+    assert reps and "週次経営レポート" in reps[0].read_text()
+    assert db.scalar("SELECT SUM(amount_jpy) FROM revenue") == 1200
+
+
+def test_backup_restore_roundtrip(cfg, db):
+    db.kv_set("x", "before")
+    gz = bk.backup(cfg.db_path, cfg.root / "backups")
+    assert bk.verify(gz)
+    db.kv_set("x", "after")
+    db.close()
+    bk.restore(gz, cfg.db_path)
+    from aimedia.db import DB
+    assert DB(cfg.db_path).kv_get("x") == "before"
+
+
+def test_md_to_html():
+    h = md_to_html("## 見出し\n\n本文 **強調** [リンク](https://a.example)\n\n- a\n- b\n\n| A | B |\n|---|---|\n| 1 | 2 |\n<!-- PAYWALL -->")
+    assert "<h2>見出し</h2>" in h and "<strong>強調</strong>" in h and '<a href="https://a.example"' in h
+    assert "<ul><li>a</li><li>b</li></ul>" in h and "<td>1</td>" in h and "<!-- PAYWALL -->" in h
+    assert "<script>" not in md_to_html("<script>x</script>")
+
+
+def test_fixed_costs_csv_imported_before_budget_check(cfg, db, feeds):
+    from aimedia.db import this_month
+    (cfg.root / "data" / "fixed_costs.csv").write_text(f"month,label,amount_jpy\n{this_month()},server,9200\n")
+    res = make_pipeline(cfg, db, feeds).daily()
+    assert res.status == "skipped" and "予算" in res.message
