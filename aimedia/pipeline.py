@@ -157,7 +157,8 @@ class Pipeline:
             self._finish_article(art_id, "rejected", result.score, json.loads(result.to_json()), revisions, cost)
             self._reject_streak(+1)
             self.db.event("info", "quality", f"#{art_id} 不合格のため公開中止: {result.blockers[:2] or result.issues[:2]}")
-            return RunResult("skipped", "品質基準を満たさなかったため公開を中止しました", art_id)
+            reasons = "; ".join(str(x) for x in (result.blockers[:3] or result.issues[:3]))[:400]
+            return RunResult("skipped", f"品質基準を満たさなかったため公開を中止しました（{result.score:.0f}点）: {reasons}", art_id)
         self._reject_streak(0)
 
         # SEO・内部リンク・収益化

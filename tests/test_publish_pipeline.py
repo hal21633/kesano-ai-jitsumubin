@@ -229,3 +229,12 @@ def test_truncated_planner_json_is_salvaged(cfg, db, feeds, monkeypatch):
                         lambda a, s, u: orig(a, s, u)[:-2] + ', {"title": "途中で切れた候補", "item_' if a == "planner" else orig(a, s, u))
     res = make_pipeline(cfg, db, feeds).daily()
     assert res.status == "ok", res.message
+
+
+def test_rejection_reason_is_in_run_message(cfg, db, feeds, monkeypatch):
+    import aimedia.mock as m
+    orig = m.mock_response
+    monkeypatch.setattr(m, "mock_response",
+                        lambda a, s, u: orig(a, s, u).replace("## 出典", "導入社数は5,000社。\n## 出典") if a in ("writer", "reviser") else orig(a, s, u))
+    res = make_pipeline(cfg, db, feeds).daily()
+    assert res.status == "skipped" and "5000社" in res.message and "点" in res.message

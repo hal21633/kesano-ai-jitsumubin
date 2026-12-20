@@ -138,3 +138,16 @@ def test_quoting_source_title_in_citations_is_not_copying(cfg, db):
     d.body = d.body.replace("## 出典\n", f"## 出典\n- {title}\n")
     r = checker(cfg, db).check(d, src, mats, [], set())
     assert not any("転載" in b for b in r.blockers), r.blockers
+
+
+def test_english_dates_in_source_are_verified(cfg, db):
+    from aimedia.quality import english_dates_to_ja
+    t = english_dates_to_ja("Deprecated on December 17, 2026. Notice from Nov 13. Ends 3 March 2027. In November 2026. 2026-12-08")
+    for x in ("2026年12月17日", "11月13日", "2027年3月3日", "2026年11月", "2026年12月8日"):
+        assert x in t, x
+    src = [dict(s) for s in SOURCES]
+    src[1]["body_text"] += " The models will be deprecated on December 17, 2026, as announced on November 13."
+    d, mats = good_draft()
+    _with(d, "11月13日に予告され、12月17日に提供が終了します。")
+    r = checker(cfg, db).check(d, src, mats, [], set())
+    assert not any("数値" in b for b in r.blockers), r.blockers

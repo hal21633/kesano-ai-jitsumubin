@@ -38,6 +38,31 @@ RUBRIC_MAX = {"accuracy": 25, "source_reliability": 20, "usefulness": 20, "origi
               "writing": 10, "seo": 5, "monetization": 5}
 
 
+_MONTHS = {m: i for i, names in enumerate([
+    ("january", "jan"), ("february", "feb"), ("march", "mar"), ("april", "apr"), ("may",),
+    ("june", "jun"), ("july", "jul"), ("august", "aug"), ("september", "sep", "sept"),
+    ("october", "oct"), ("november", "nov"), ("december", "dec")], start=1) for m in names}
+_MON = r"(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)\.?"
+
+
+def english_dates_to_ja(text: str) -> str:
+    """英語の資料に書かれた日付を、記事で使う日本語の書き方に直して並べる（照合用）。
+    例: "December 17, 2026" → "2026年12月17日" / "Nov 13" → "11月13日" / "2026-12-17" → "2026年12月17日"
+    """
+    out = []
+    for m in re.finditer(_MON + r"\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?", text, re.IGNORECASE):
+        mon, day, year = _MONTHS[m.group(1).lower()], int(m.group(2)), m.group(3)
+        out.append(f"{year}年{mon}月{day}日" if year else f"{mon}月{day}日")
+    for m in re.finditer(r"(\d{1,2})\s+" + _MON + r"(?:,?\s+(\d{4}))?", text, re.IGNORECASE):
+        day, mon, year = int(m.group(1)), _MONTHS[m.group(2).lower()], m.group(3)
+        out.append(f"{year}年{mon}月{day}日" if year else f"{mon}月{day}日")
+    for m in re.finditer(_MON + r",?\s+(\d{4})", text, re.IGNORECASE):
+        out.append(f"{m.group(2)}年{_MONTHS[m.group(1).lower()]}月")
+    for m in re.finditer(r"\b(\d{4})-(\d{1,2})-(\d{1,2})\b", text):
+        out.append(f"{m.group(1)}年{int(m.group(2))}月{int(m.group(3))}日")
+    return "\n".join(out)
+
+
 def source_date_text(sources: list[dict]) -> str:
     """資料の公開日を、記事で使われる書き方（2026年12月18日 など）にして返す。
     フィードの時刻は協定世界時のことが多いため、日本時間に直した日付も含める。"""
@@ -117,7 +142,7 @@ class QualityChecker:
 
         # 数値の裏付け
         art_nums = numbers_with_units(body)
-        src_nums = numbers_with_units(src_text + "\n" + source_date_text(sources))
+        src_nums = numbers_with_units(src_text + "\n" + english_dates_to_ja(src_text) + "\n" + source_date_text(sources))
         unverified = sorted(n for n in art_nums if n not in src_nums)
         info["unverified_numbers"] = unverified
         if unverified:
