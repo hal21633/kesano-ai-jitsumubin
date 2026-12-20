@@ -38,6 +38,27 @@ RUBRIC_MAX = {"accuracy": 25, "source_reliability": 20, "usefulness": 20, "origi
               "writing": 10, "seo": 5, "monetization": 5}
 
 
+def source_date_text(sources: list[dict]) -> str:
+    """資料の公開日を、記事で使われる書き方（2026年12月18日 など）にして返す。
+    フィードの時刻は協定世界時のことが多いため、日本時間に直した日付も含める。"""
+    from datetime import datetime, timedelta, timezone
+    out = []
+    for src in sources:
+        raw = src.get("published_at")
+        if not raw:
+            continue
+        try:
+            dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        variants = [dt]  # 同じ時刻は set だと1つにまとめられてしまうため list にする
+        if dt.tzinfo:
+            variants.append(dt.astimezone(timezone(timedelta(hours=9))))
+        for d in variants:
+            out.append(f"{d.year}年{d.month}月{d.day}日")
+    return "\n".join(out)
+
+
 def final_gate(body: str, src_urls: set[str], affiliate_urls: set[str], site_url: str) -> list[str]:
     """SEO・収益化リンクを追加した『公開直前の本文』を機械的に再検査する（AIは使わない）。"""
     site = (site_url or "").rstrip("/")
@@ -96,7 +117,7 @@ class QualityChecker:
 
         # 数値の裏付け
         art_nums = numbers_with_units(body)
-        src_nums = numbers_with_units(src_text)
+        src_nums = numbers_with_units(src_text + "\n" + source_date_text(sources))
         unverified = sorted(n for n in art_nums if n not in src_nums)
         info["unverified_numbers"] = unverified
         if unverified:
@@ -119,7 +140,12 @@ class QualityChecker:
             blockers.append("アフィリエイトリンクがあるのに冒頭に広告表記がありません")
 
         # 著作権（長い連続一致）
-        run = longest_common_run(body, src_text, int(self.cfg.s("quality.verbatim_run_chars", 60)))
+        # 出典欄と、資料の題名をそのまま示した部分は転載チェックの対象外（題名の明記は当然のため）
+        copy_body = body.split("## 出典", 1)[0]
+        for src in sources:
+            copy_body = copy_body.replace(src["title"], "")
+        copy_src = "\n".join(src["body_text"].replace(src["title"], "") for src in sources)
+        run = longest_common_run(copy_body, copy_src, int(self.cfg.s("quality.verbatim_run_chars", 60)))
         info["longest_verbatim_run"] = run
         if run:
             blockers.append(f"資料と{run}文字連続で一致する箇所があります（転載の疑い）")

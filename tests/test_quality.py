@@ -115,3 +115,26 @@ def test_planner_materials_are_shortened():
     item = dict(SOURCES[0], body_text="あ" * 3000)
     assert len(materials_block([item], max_body=500)) < 1200
     assert len(materials_block([item])) > 3000
+
+
+def test_dates_from_published_at_are_verified(cfg, db):
+    src = [dict(s) for s in SOURCES]
+    src[0]["published_at"] = "2026-12-18T19:32:00+00:00"   # 日本時間では12月19日
+    d, mats = good_draft()
+    _with(d, "2026年12月18日（日本時間では12月19日）に発表されました。")
+    r = checker(cfg, db).check(d, src, mats, [], set())
+    assert not any("数値" in b for b in r.blockers), r.blockers
+    _with(d, "2026年11月3日にも予告がありました。")
+    r = checker(cfg, db).check(d, src, mats, [], set())
+    assert any("数値" in b for b in r.blockers)  # 公開日以外の日付は引き続き止める
+
+
+def test_quoting_source_title_in_citations_is_not_copying(cfg, db):
+    src = [dict(s) for s in SOURCES]
+    title = "Amazon Simple Email Service now supports Domain Connect for automated DNS configuration"
+    src[0]["title"] = title
+    src[0]["body_text"] = title + "\n" + src[0]["body_text"]
+    d, mats = good_draft()
+    d.body = d.body.replace("## 出典\n", f"## 出典\n- {title}\n")
+    r = checker(cfg, db).check(d, src, mats, [], set())
+    assert not any("転載" in b for b in r.blockers), r.blockers
