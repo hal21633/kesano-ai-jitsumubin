@@ -75,6 +75,7 @@ class Pipeline:
 
         # 1. 情報収集（有効な情報源が無ければ先に検証して有効化）
         collector = self._collector or Collector(self.cfg, self.db)
+        self._collector = collector
         if not collector.active_sources():
             res = collector.check_sources()
             self.db.event("info", "sources", "情報源を検証: " + json.dumps(res, ensure_ascii=False))
@@ -113,11 +114,26 @@ class Pipeline:
 
     def _make_article(self, llm: LLM) -> RunResult:
         planner = Planner(self.cfg, self.db, llm)
-        topic = planner.plan()
-        if not topic:
+        if not planner.plan():
             return RunResult("skipped", f"本日は記事を作成しません: {planner.last_reason}")
-        items = [dict(r) for r in self.db.query(
-            f"SELECT * FROM source_items WHERE id IN ({','.join('?' * len(topic['item_ids']))})", topic["item_ids"])]
+        # 点数の高い候補から順に、公式ページ本文で材料を厚くし、十分な材料がある最初の候補を採用する
+        min_chars = int(self.cfg.s("planning.min_material_chars", 800))
+        topic, items, thin = None, [], []
+        for cand in planner.candidates[:3]:
+            rows = [dict(r) for r in self.db.query(
+                f"SELECT * FROM source_items WHERE id IN ({','.join('?' * len(cand['item_ids']))})", cand["item_ids"])]
+            rows = [self._collector.enrich(r) if self._collector else r for r in rows]
+            size = sum(len(r["body_text"]) for r in rows)
+            if size >= min_chars:
+                topic, items = cand, rows
+                break
+            thin.append(f"{cand.get('title', '')[:30]}（資料{size}字）")
+            self.db.execute("UPDATE topics SET status='skipped' WHERE id=?", (cand["topic_id"],))
+        if not topic:
+            msg = f"候補はいずれも資料が短すぎるため見送り: {'; '.join(thin)}"
+            self.db.event("info", "plan", msg)
+            return RunResult("skipped", f"本日は記事を作成しません: {msg}")
+        self.db.execute("UPDATE topics SET status='selected' WHERE id=?", (topic["topic_id"],))
         materials = materials_block(items)
         key = f"topic-{topic['topic_id']}"
         if self.db.one("SELECT id FROM articles WHERE idempotency_key=?", (key,)):

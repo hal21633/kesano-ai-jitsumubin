@@ -16,6 +16,7 @@ class Planner:
     def __init__(self, cfg: Config, db: DB, llm: LLM):
         self.cfg, self.db, self.llm = cfg, db, llm
         self.last_reason = ""  # 企画しなかった理由（画面・ログに表示する）
+        self.candidates: list[dict] = []  # 点数の高い順の候補（先頭が採用候補）
 
     def _skip(self, level: str, reason: str) -> None:
         self.last_reason = reason
@@ -24,10 +25,22 @@ class Planner:
     def fresh_items(self, limit: int = 25):
         days = int(self.cfg.s("planning.lookback_days", 7))
         since = (datetime.now(JST) - timedelta(days=days)).isoformat()
-        return self.db.query(
+        rows = self.db.query(
             # 発表日（無ければ取得日）が lookback_days 以内のものだけ。古い記事を新着扱いしない
             "SELECT * FROM source_items WHERE used=0 AND trust<=2 AND COALESCE(published_at, fetched_at)>=? "
-            "ORDER BY COALESCE(published_at, fetched_at) DESC LIMIT ?", (since, limit))
+            "ORDER BY COALESCE(published_at, fetched_at) DESC LIMIT 300", (since,))
+        # 発表数の多い情報源（AWSなど）だけで候補が埋まらないよう、情報源ごとに上限を設ける
+        per_src = int(self.cfg.s("planning.max_items_per_source", 6))
+        count: dict[str, int] = {}
+        out = []
+        for r in rows:
+            if count.get(r["source_id"], 0) >= per_src:
+                continue
+            count[r["source_id"]] = count.get(r["source_id"], 0) + 1
+            out.append(r)
+            if len(out) >= limit:
+                break
+        return out
 
     def past_titles(self, limit: int = 60) -> list[str]:
         return [r["title"] for r in self.db.query(
@@ -91,6 +104,7 @@ class Planner:
         if not scored:
             self._skip("warn", f"記事候補{len(cands)}件はいずれも根拠資料の条件を満たしませんでした（資料{len(items)}件）")
             return None
-        best = max(scored, key=lambda x: x["score"])
+        self.candidates = sorted(scored, key=lambda x: x["score"], reverse=True)
+        best = self.candidates[0]
         self.db.execute("UPDATE topics SET status='selected' WHERE id=?", (best["topic_id"],))
         return best

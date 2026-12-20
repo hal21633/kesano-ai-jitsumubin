@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import sqlite3
 import xml.etree.ElementTree as ET
 from email.utils import parsedate_to_datetime
@@ -97,6 +98,33 @@ class Collector:
                 rp.parse([])  # robots.txt が取れない場合はフィード本文のみ使う
             self._robots[base] = rp
         return self._robots[base].can_fetch(UA, url)
+
+    PAGE_MARK = "\n[公式ページ本文の抜粋]\n"
+
+    def enrich(self, item: dict, max_chars: int = 6000) -> dict:
+        """採用候補の資料について、公式ページの本文を取得して材料を厚くする。
+        robots.txt で許可されたページだけ。失敗しても要約のまま続ける。"""
+        if self.PAGE_MARK in item["body_text"]:
+            return item
+        url = item["url"]
+        try:
+            if not self.allowed_by_robots(url):
+                self.db.event("info", "enrich", f"robots.txt により本文取得をしません: {url}")
+                return item
+            html_text = self._get(url).decode("utf-8", "ignore")
+        except Exception as e:  # noqa: BLE001
+            self.db.event("info", "enrich", f"本文取得に失敗（要約のみで続行）: {url} {type(e).__name__}")
+            return item
+        m = re.search(r"<(main|article)[^>]*>(.*?)</\1>", html_text, re.IGNORECASE | re.DOTALL)
+        page = sanitize_untrusted(m.group(2) if m else html_text, max_chars)
+        if detect_injection(page):
+            self.db.event("warn", "injection", f"公式ページ本文に指示文らしき表現。本文は使いません: {url}")
+            return item
+        if len(page) < 200:
+            return item
+        body = item["body_text"] + self.PAGE_MARK + page
+        self.db.execute("UPDATE source_items SET body_text=? WHERE id=?", (body, item["id"]))
+        return {**item, "body_text": body}
 
     def active_sources(self) -> list[dict]:
         verified = set((self.db.kv_get("verified_sources") or "").split(","))

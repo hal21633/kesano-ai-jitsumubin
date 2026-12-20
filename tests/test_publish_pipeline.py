@@ -238,3 +238,33 @@ def test_rejection_reason_is_in_run_message(cfg, db, feeds, monkeypatch):
                         lambda a, s, u: orig(a, s, u).replace("## 出典", "導入社数は5,000社。\n## 出典") if a in ("writer", "reviser") else orig(a, s, u))
     res = make_pipeline(cfg, db, feeds).daily()
     assert res.status == "skipped" and "5000社" in res.message and "点" in res.message
+
+
+def test_official_page_body_enriches_materials(cfg, db, feeds):
+    res = make_pipeline(cfg, db, feeds).daily()
+    assert res.status == "ok", res.message
+    body = db.scalar("SELECT body_text FROM source_items s JOIN article_sources a ON a.item_id=s.id LIMIT 1", default="")
+    assert "[公式ページ本文の抜粋]" in body and "メニュー" not in body  # main 部分だけを使う
+
+
+def test_thin_materials_are_skipped(cfg, db, feeds):
+    for u in list(feeds.mapping):
+        if "/news/" in u or "/changelog/" in u:
+            del feeds.mapping[u]  # 本文ページが取れない → 要約だけで短い
+    res = make_pipeline(cfg, db, feeds).daily()
+    assert res.status == "skipped" and "資料が短すぎる" in res.message
+    assert db.scalar("SELECT COUNT(*) FROM api_calls WHERE agent='writer'") == 0  # 執筆費用をかけない
+
+
+def test_items_are_capped_per_source(cfg, db, feeds):
+    from aimedia.planner import Planner
+    from aimedia.llm import LLM
+    from aimedia.budget import Budget
+    from aimedia.db import now_iso
+    for i in range(20):
+        db.execute("INSERT INTO source_items(source_id,url,title,published_at,fetched_at,content_hash,body_text,trust)"
+                   " VALUES('flood',?,?,?,?,?,?,1)", (f"https://f.example/{i}", f"t{i}", now_iso(), now_iso(), f"h{i}", "x"))
+    Collector(cfg, db, session=feeds).collect()
+    items = Planner(cfg, db, LLM(cfg, db, Budget(cfg, db))).fresh_items()
+    assert sum(1 for r in items if r["source_id"] == "flood") == 6
+    assert any(r["source_id"] != "flood" for r in items)

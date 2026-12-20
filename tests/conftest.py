@@ -69,9 +69,23 @@ def db(cfg):
     d.close()
 
 
+PAGE = ("<html><body><nav>メニュー</nav><main><h1>公式のお知らせ</h1>"
+        + "<p>この機能は、管理者が設定画面で有効にすると、組織内の利用者が使えるようになります。"
+          "提供は順次始まり、すべての利用者に行き渡るまで時間がかかる場合があります。"
+          "詳しい条件や対象プランは、公式のヘルプページに掲載されています。</p>" * 10
+        + "</main><footer>フッター</footer></body></html>").encode()
+
+PAGE_URLS = [
+    "https://a.example/news/summary-feature", "https://a.example/news/invoice-ai",
+    "https://b.example/changelog/formula-help", "https://b.example/changelog/ai-audit-log",
+]
+
+
 @pytest.fixture
 def feeds():
-    return FeedSession({
+    m = {
         "https://a.example/rss": (FIX / "rss.xml").read_bytes(),
         "https://b.example/atom": (FIX / "atom.xml").read_bytes(),
-    })
+    }
+    m.update({u: PAGE for u in PAGE_URLS})
+    return FeedSession(m)
