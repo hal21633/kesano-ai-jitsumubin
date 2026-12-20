@@ -1,3 +1,4 @@
+import json
 
 import pytest
 
@@ -180,3 +181,42 @@ def test_fixed_costs_csv_imported_before_budget_check(cfg, db, feeds):
     (cfg.root / "data" / "fixed_costs.csv").write_text(f"month,label,amount_jpy\n{this_month()},server,9200\n")
     res = make_pipeline(cfg, db, feeds).daily()
     assert res.status == "skipped" and "予算" in res.message
+
+
+def test_single_official_source_is_enough(cfg, db, feeds, monkeypatch):
+    """公式発表1件だけを根拠にした企画も採用される（2件必須にしない）。"""
+    import aimedia.mock as m
+    orig = m.mock_response
+
+    def one_source(agent, s, u):
+        out = orig(agent, s, u)
+        if agent == "planner":
+            data = json.loads(out)
+            for c in data["candidates"]:
+                c["item_ids"] = c["item_ids"][:1]
+            return json.dumps(data, ensure_ascii=False)
+        return out
+    monkeypatch.setattr(m, "mock_response", one_source)
+    res = make_pipeline(cfg, db, feeds).daily()
+    assert res.status == "ok", res.message
+    assert db.scalar("SELECT COUNT(*) FROM article_sources") == 1
+
+
+def test_skip_reason_is_reported(cfg, db, feeds, monkeypatch):
+    import aimedia.mock as m
+    monkeypatch.setattr(m, "mock_response", lambda a, s, u: "これはJSONではありません" if a == "planner" else "")
+    res = make_pipeline(cfg, db, feeds).daily()
+    assert res.status == "skipped" and "JSON" in res.message
+    assert "最近の処理ログ" in (cfg.root / "reports" / "dashboard.md").read_text()
+
+
+def test_old_announcements_are_not_planned(cfg, db, feeds):
+    """発表日が古い記事（例: 1年前）は、今日取得しても企画に使わない。"""
+    from aimedia.planner import Planner
+    from aimedia.llm import LLM
+    from aimedia.budget import Budget
+    Collector(cfg, db, session=feeds).collect()
+    db.execute("UPDATE source_items SET published_at='2025-09-17T00:00:00+09:00'")
+    p = Planner(cfg, db, LLM(cfg, db, Budget(cfg, db)))
+    assert p.fresh_items() == []
+    assert p.plan() is None and "0件" in p.last_reason

@@ -80,6 +80,8 @@ class Pipeline:
             self.db.event("info", "sources", "情報源を検証: " + json.dumps(res, ensure_ascii=False))
         stats = collector.collect()
         self.db.event("info", "collect", json.dumps(stats, ensure_ascii=False))
+        print(f"情報収集: 新規{stats['new']}件 / 取得済み{stats['dup']}件 / 取得失敗{stats['error']}件 / 要注意{stats['suspicious']}件"
+              f"（有効な情報源 {len(collector.active_sources())}/{len(self.cfg.sources)}）")
 
         # 2. 予算確認（固定費CSVを先に取り込む）
         import_fixed_costs_csv(self.db, self.cfg.root / "data" / "fixed_costs.csv")
@@ -110,9 +112,10 @@ class Pipeline:
             return RunResult("failed", self.cfg.redact(str(e)))
 
     def _make_article(self, llm: LLM) -> RunResult:
-        topic = Planner(self.cfg, self.db, llm).plan()
+        planner = Planner(self.cfg, self.db, llm)
+        topic = planner.plan()
         if not topic:
-            return RunResult("skipped", "情報不足のため本日は記事を作成しません")
+            return RunResult("skipped", f"本日は記事を作成しません: {planner.last_reason}")
         items = [dict(r) for r in self.db.query(
             f"SELECT * FROM source_items WHERE id IN ({','.join('?' * len(topic['item_ids']))})", topic["item_ids"])]
         materials = materials_block(items)

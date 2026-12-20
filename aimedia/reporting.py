@@ -31,6 +31,7 @@ def dashboard(cfg: Config, db: DB) -> str:
     drafts = db.query("SELECT id,title,status,quality_score FROM articles WHERE status IN ('draft_posted','ready') ORDER BY id DESC LIMIT 10")
     recent_q = db.query("SELECT id,title,status,quality_score,cost_usd FROM articles ORDER BY id DESC LIMIT 7")
     errors = db.query("SELECT ts,level,kind,message FROM events WHERE level IN ('error','critical','warn') ORDER BY id DESC LIMIT 8")
+    activity = db.query("SELECT ts,level,kind,message FROM events WHERE kind IN ('collect','sources','plan','quality','daily') ORDER BY id DESC LIMIT 8")
     improvements = db.query("SELECT created_at,area,change,status FROM improvements ORDER BY id DESC LIMIT 5")
     pending = db.scalar("SELECT COUNT(*) FROM approvals WHERE status='pending'")
     profit = s["revenue_confirmed_jpy"] - st.total_jpy
@@ -71,6 +72,8 @@ def dashboard(cfg: Config, db: DB) -> str:
     lines += [f"| {r['id']} | {r['title']} | {r['status']} | {r['quality_score'] or '-'} | {_yen(b.usd_to_jpy(r['cost_usd']))} |" for r in recent_q] or ["| - | なし | | | |"]
     lines += ["", "## エラー・警告（最新8件）"]
     lines += [f"- {r['ts']} [{r['level']}] {r['kind']}: {r['message'][:160]}" for r in errors] or ["- なし"]
+    lines += ["", "## 最近の処理ログ（収集・企画・審査）"]
+    lines += [f"- {r['ts']} [{r['kind']}] {r['message'][:200]}" for r in activity] or ["- なし"]
     lines += ["", "## 改善施策"]
     lines += [f"- {r['created_at'][:10]} [{r['status']}] {r['area']}: {r['change'][:160]}" for r in improvements] or ["- まだありません"]
     return "\n".join(lines) + "\n"

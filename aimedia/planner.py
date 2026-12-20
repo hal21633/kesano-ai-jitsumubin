@@ -14,12 +14,18 @@ from .textutil import similarity
 class Planner:
     def __init__(self, cfg: Config, db: DB, llm: LLM):
         self.cfg, self.db, self.llm = cfg, db, llm
+        self.last_reason = ""  # 企画しなかった理由（画面・ログに表示する）
+
+    def _skip(self, level: str, reason: str) -> None:
+        self.last_reason = reason
+        self.db.event(level, "plan", reason)
 
     def fresh_items(self, limit: int = 25):
         days = int(self.cfg.s("planning.lookback_days", 7))
         since = (datetime.now(JST) - timedelta(days=days)).isoformat()
         return self.db.query(
-            "SELECT * FROM source_items WHERE used=0 AND trust<=2 AND fetched_at>=? "
+            # 発表日（無ければ取得日）が lookback_days 以内のものだけ。古い記事を新着扱いしない
+            "SELECT * FROM source_items WHERE used=0 AND trust<=2 AND COALESCE(published_at, fetched_at)>=? "
             "ORDER BY COALESCE(published_at, fetched_at) DESC LIMIT ?", (since, limit))
 
     def past_titles(self, limit: int = 60) -> list[str]:
@@ -39,8 +45,8 @@ class Planner:
 
     def plan(self) -> dict | None:
         items = self.fresh_items()
-        if len(items) < int(self.cfg.s("quality.min_sources", 2)):
-            self.db.event("info", "plan", f"新しい一次情報が不足（{len(items)}件）のため本日は企画しません")
+        if not items:
+            self._skip("warn", "未使用の新しい一次情報が0件のため企画しません（情報源の取得状況を確認）")
             return None
         past = self.past_titles()
         prompt = load_prompt(
@@ -54,17 +60,18 @@ class Planner:
         try:
             cands = extract_json(raw).get("candidates", [])
         except (ValueError, json.JSONDecodeError):
-            self.db.event("warn", "plan", "企画JSONの解析に失敗")
+            self._skip("warn", "企画担当AIの出力（JSON）を解析できませんでした")
             return None
 
-        valid_ids = {it["id"] for it in items}
+        trust = {it["id"]: it["trust"] for it in items}
         min_src = int(self.cfg.s("quality.min_sources", 2))
         allow_paid = float(self.cfg.s("planning.paid_ratio_target", 0)) > 0
         scored = []
         for c in cands:
-            ids = [int(i) for i in c.get("item_ids", []) if str(i).isdigit() and int(i) in valid_ids]
-            if len(ids) < min_src:
-                continue  # 根拠資料が足りない候補は捨てる
+            ids = list(dict.fromkeys(int(i) for i in c.get("item_ids", []) if str(i).isdigit() and int(i) in trust))
+            # 根拠の条件: 公式の一次情報（trust=1）が1件以上、または資料が min_sources 件以上
+            if not ids or (len(ids) < min_src and not any(trust[i] == 1 for i in ids)):
+                continue
             c["item_ids"] = ids
             if c.get("tier") != "paid" or not allow_paid:
                 c["tier"] = "free"
@@ -76,7 +83,7 @@ class Planner:
             c["topic_id"] = cur.lastrowid
             scored.append(c)
         if not scored:
-            self.db.event("info", "plan", "条件を満たす記事候補がありませんでした")
+            self._skip("warn", f"記事候補{len(cands)}件はいずれも根拠資料の条件を満たしませんでした（資料{len(items)}件）")
             return None
         best = max(scored, key=lambda x: x["score"])
         self.db.execute("UPDATE topics SET status='selected' WHERE id=?", (best["topic_id"],))
