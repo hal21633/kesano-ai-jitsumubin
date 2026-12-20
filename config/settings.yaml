@@ -7,7 +7,7 @@
 media:
   name: "けさのAI実務便"        # 2026-12-17 決定（Web検索・J-PlatPat称呼検索ともに該当なし）
   tagline: "小さな会社の、AIと業務ツールの「いま使える」更新情報"
-  site_url: ""                  # 例: https://example.jp  （WordPress 開設後に入力）
+  site_url: "https://kesano-ai.com"                  # 例: https://example.jp  （WordPress 開設後に入力）
   language: ja
   author_display: "けさのAI実務便 編集部"   # 実名は出さない
   ai_disclosure: "本記事は公開情報（出典を記載）をもとにAIが下書きし、自動の事実確認を経て掲載しています。"
