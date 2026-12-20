@@ -101,3 +101,17 @@ def test_final_gate_affiliate_disclosure():
     assert final_gate("※本記事には広告が含まれます。\n" + body, {"https://a.example/n1"}, aff, "") == []
     assert final_gate("https://unapproved.example/aff", set(), aff, "")
     assert final_gate("[内部](https://site.example/post-1)", set(), aff, "https://site.example") == []
+
+
+def test_salvage_truncated_planner_output():
+    from aimedia.prompts import salvage_candidates
+    raw = '```json\n{"candidates": [{"title": "A {括弧}", "item_ids": [1]}, {"title": "B", "item_ids": [2]}, {"title": "途中で切'
+    got = salvage_candidates(raw)
+    assert [c["title"] for c in got] == ["A {括弧}", "B"]
+
+
+def test_planner_materials_are_shortened():
+    from aimedia.prompts import materials_block
+    item = dict(SOURCES[0], body_text="あ" * 3000)
+    assert len(materials_block([item], max_body=500)) < 1200
+    assert len(materials_block([item])) > 3000

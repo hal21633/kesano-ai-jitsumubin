@@ -17,13 +17,49 @@ def load_prompt(cfg: Config, name: str, **kw) -> str:
     return tpl.format(**kw)
 
 
-def materials_block(items: list[sqlite3.Row] | list[dict]) -> str:
+def materials_block(items: list[sqlite3.Row] | list[dict], max_body: int | None = None) -> str:
+    """資料ブロック。max_body を指定すると本文をその文字数で切る（企画用の要約版）。"""
     parts = []
     for it in items:
         head = (f"[ID:{it['id']}] {it['title']}\nURL: {it['url']}\n"
                 f"公開日: {it['published_at'] or '不明'} / 取得日: {it['fetched_at']} / 信頼度: {it['trust']}")
-        parts.append(head + "\n" + wrap_untrusted(f"item-{it['id']}", it["body_text"]))
+        body = it["body_text"]
+        if max_body and len(body) > max_body:
+            body = body[:max_body] + "…"
+        parts.append(head + "\n" + wrap_untrusted(f"item-{it['id']}", body))
     return "\n\n".join(parts)
+
+
+def salvage_candidates(text: str) -> list[dict]:
+    """出力が途中で切れた場合でも、完全な形で残っている候補オブジェクトだけを取り出す。"""
+    out, depth, start, in_str, esc = [], 0, None, False, False
+    body = text[text.find("[") + 1:] if "[" in text else text
+    for i, ch in enumerate(body):
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            if depth == 0:
+                start = i
+            depth += 1
+        elif ch == "}" and depth:
+            depth -= 1
+            if depth == 0 and start is not None:
+                try:
+                    obj = json.loads(body[start:i + 1])
+                    if isinstance(obj, dict) and "title" in obj:
+                        out.append(obj)
+                except json.JSONDecodeError:
+                    pass
+                start = None
+    return out
 
 
 def extract_json(text: str) -> dict:

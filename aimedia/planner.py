@@ -7,7 +7,8 @@ from datetime import datetime, timedelta
 from .config import Config
 from .db import DB, JST, now_iso
 from .llm import LLM
-from .prompts import extract_json, load_prompt, materials_block
+from .prompts import extract_json, load_prompt, materials_block, salvage_candidates
+from .safety import sanitize_untrusted
 from .textutil import similarity
 
 
@@ -54,14 +55,19 @@ class Planner:
             n=int(self.cfg.s("planning.candidates_per_day", 5)),
             categories=" / ".join(self.cfg.s("planning.categories", [])),
             past_titles="\n".join(f"- {t}" for t in past) or "（なし）",
-            materials=materials_block(items),
+            materials=materials_block(items, max_body=int(self.cfg.s("planning.material_chars", 500))),
         )
-        raw = self.llm.complete("planner", "light", "あなたは慎重な編集者です。JSONのみ出力します。", prompt)
+        raw = self.llm.complete("planner", "light", "あなたは慎重な編集者です。JSONのみ出力します。", prompt,
+                                max_tokens=int(self.cfg.s("planning.max_output_tokens", 4000)))
         try:
             cands = extract_json(raw).get("candidates", [])
-        except (ValueError, json.JSONDecodeError):
-            self._skip("warn", "企画担当AIの出力（JSON）を解析できませんでした")
-            return None
+        except (ValueError, json.JSONDecodeError, AttributeError):
+            cands = salvage_candidates(raw)  # 途中で切れた出力から、完全な候補だけ救出する
+            if not cands:
+                head = sanitize_untrusted(raw, 200).replace("\n", " ")
+                self._skip("warn", f"企画担当AIの出力（JSON）を解析できませんでした。出力の冒頭: {head}")
+                return None
+            self.db.event("info", "plan", f"企画の出力が途中で切れていたため、完全な候補{len(cands)}件だけを使います")
 
         trust = {it["id"]: it["trust"] for it in items}
         min_src = int(self.cfg.s("quality.min_sources", 2))

@@ -220,3 +220,12 @@ def test_old_announcements_are_not_planned(cfg, db, feeds):
     p = Planner(cfg, db, LLM(cfg, db, Budget(cfg, db)))
     assert p.fresh_items() == []
     assert p.plan() is None and "0件" in p.last_reason
+
+
+def test_truncated_planner_json_is_salvaged(cfg, db, feeds, monkeypatch):
+    import aimedia.mock as m
+    orig = m.mock_response
+    monkeypatch.setattr(m, "mock_response",
+                        lambda a, s, u: orig(a, s, u)[:-2] + ', {"title": "途中で切れた候補", "item_' if a == "planner" else orig(a, s, u))
+    res = make_pipeline(cfg, db, feeds).daily()
+    assert res.status == "ok", res.message

@@ -44,6 +44,8 @@ jobs:
         run: |
           git config user.name "aimedia-bot"
           git config user.email "aimedia-bot@users.noreply.github.com"
-          git add -A data reports outbox backups STOP 2>/dev/null || true
+          git add -A -- data reports outbox backups
+          if [ -e STOP ] || git ls-files --error-unmatch STOP >/dev/null 2>&1; then git add -A -- STOP; fi
+          git status --short
           git commit -m "daily: $(date -u +%F)" || echo "変更なし"
           git pull --rebase --autostash && git push
