@@ -1,34 +1,55 @@
 # 情報源リスト（公式・一次情報のみ）
-# verified: false の情報源は `python -m aimedia sources-check` が成功するまで使われません。
-# URL は運用開始時に必ず検証します（存在しないフィードは自動で無効化）。
+# verified: false の情報源は `python -m aimedia sources-check`（または日次処理の初回）で取得できたものだけ使われます。
 # 利用規約で自動取得を禁止しているサイトは追加しないこと。
 # trust: 1=公式一次情報 / 2=公的機関・大手報道 / 3=参考（単独では根拠にしない）
+# weight: 読者（小さな会社の実務担当者）との関係の深さ。企画の点数に掛ける（0.5〜1.5）
+# max_bytes: フィードが大きい場合の受け取り上限（初期値 2,000,000）
+# 2026-12-21 確認: 下の8つはすべて取得でき、最新の項目が12月中旬以降のもの（M365ブログのみ10月）
 
 sources:
+  - id: m365_roadmap
+    name: Microsoft 365 ロードマップ
+    url: https://www.microsoft.com/releasecommunications/api/v2/m365/rss
+    trust: 1
+    weight: 1.3
+    max_bytes: 6000000
+    verified: false
+  - id: google_workspace_updates
+    name: Google Workspace Updates
+    url: https://feeds.feedburner.com/GoogleAppsUpdates
+    trust: 1
+    weight: 1.3
+    verified: false
   - id: openai_news
     name: OpenAI News
     url: https://openai.com/news/rss.xml
     trust: 1
+    weight: 1.1
+    verified: false
+  - id: m365_blog
+    name: Microsoft 365 Blog
+    url: https://www.microsoft.com/en-us/microsoft-365/blog/feed/
+    trust: 1
+    weight: 1.1
     verified: false
   - id: google_ai_blog
     name: Google The Keyword (AI)
     url: https://blog.google/technology/ai/rss/
     trust: 1
+    weight: 1.0
     verified: false
   - id: github_changelog
     name: GitHub Changelog
     url: https://github.blog/changelog/feed/
     trust: 1
+    weight: 0.8
     verified: false
   - id: aws_whats_new
     name: AWS What's New
     url: https://aws.amazon.com/about-aws/whats-new/recent/feed/
     trust: 1
+    weight: 0.6
     verified: false
-  - id: msft_japan_news
-    name: Microsoft 日本 ニュースセンター
-    url: https://news.microsoft.com/ja-jp/feed/
-    trust: 1
-    verified: false
-  # 国内の公的機関・SaaS公式のRSSは、URLを公式サイトで確認してから追加してください。
-  # 例: デジタル庁、経済産業省、総務省、freee・マネーフォワード等のお知らせ
+  # 外した情報源（更新停止のため）:
+  #  - 日本マイクロソフト ニュースセンター（最新が2025年9月）
+  #  - Google Workspace アップデート 日本語版ブログ（最新が2025年7月）

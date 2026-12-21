@@ -50,12 +50,21 @@ class Planner:
         raw = self.db.kv_get("category_weights")
         return json.loads(raw) if raw else {}
 
-    def score(self, c: dict, past: list[str]) -> float:
-        base = (c.get("reader_value", 1) * 0.4 + c.get("evidence_strength", 1) * 0.4
-                + c.get("monetization_fit", 1) * 0.2) * 20  # 0-100
+    def source_weight(self, source_ids: list[str]) -> float:
+        """sources.yaml の weight（読者との関係の深さ）。複数あれば最も高いもの。"""
+        w = {s["id"]: float(s.get("weight", 1.0)) for s in self.cfg.sources}
+        return max((w.get(i, 1.0) for i in source_ids), default=1.0)
+
+    def score(self, c: dict, past: list[str], source_ids: list[str] | None = None) -> float:
+        def num(k):
+            try:
+                return max(1.0, min(5.0, float(c.get(k, 1))))
+            except (TypeError, ValueError):
+                return 1.0
+        base = (num("reader_value") * 0.4 + num("evidence_strength") * 0.4 + num("monetization_fit") * 0.2) * 20
         dup = max((similarity(c.get("title", ""), t) for t in past), default=0.0)
         weight = self.category_weights().get(c.get("category", ""), 1.0)
-        return round(base * weight * (1 - dup), 2)
+        return round(base * weight * self.source_weight(source_ids or []) * (1 - dup), 2)
 
     def plan(self) -> dict | None:
         items = self.fresh_items()
@@ -83,6 +92,7 @@ class Planner:
             self.db.event("info", "plan", f"企画の出力が途中で切れていたため、完全な候補{len(cands)}件だけを使います")
 
         trust = {it["id"]: it["trust"] for it in items}
+        src_of = {it["id"]: it["source_id"] for it in items}
         min_src = int(self.cfg.s("quality.min_sources", 2))
         allow_paid = float(self.cfg.s("planning.paid_ratio_target", 0)) > 0
         scored = []
@@ -94,7 +104,7 @@ class Planner:
             c["item_ids"] = ids
             if c.get("tier") != "paid" or not allow_paid:
                 c["tier"] = "free"
-            c["score"] = self.score(c, past)
+            c["score"] = self.score(c, past, [src_of[i] for i in ids])
             cur = self.db.execute(
                 "INSERT INTO topics(created_at,title,angle,keyword,category,tier,score,item_ids) VALUES(?,?,?,?,?,?,?,?)",
                 (now_iso(), c.get("title", "")[:80], c.get("angle", ""), c.get("keyword", ""),
@@ -102,7 +112,8 @@ class Planner:
             c["topic_id"] = cur.lastrowid
             scored.append(c)
         if not scored:
-            self._skip("warn", f"記事候補{len(cands)}件はいずれも根拠資料の条件を満たしませんでした（資料{len(items)}件）")
+            why = "企画AIが該当なしと判断" if not cands else "いずれも根拠資料の条件を満たさない"
+            self._skip("warn", f"記事候補{len(cands)}件（{why}）。資料{len(items)}件")
             return None
         self.candidates = sorted(scored, key=lambda x: x["score"], reverse=True)
         best = self.candidates[0]

@@ -78,11 +78,11 @@ class Collector:
         self.session.headers["User-Agent"] = UA
         self._robots: dict[str, robotparser.RobotFileParser] = {}
 
-    def _get(self, url: str) -> bytes:
-        r = self.session.get(url, timeout=20, stream=True)
+    def _get(self, url: str, max_bytes: int = MAX_BYTES) -> bytes:
+        r = self.session.get(url, timeout=30, stream=True)
         r.raise_for_status()
-        data = r.raw.read(MAX_BYTES + 1, decode_content=True) if hasattr(r, "raw") and r.raw else r.content
-        if len(data) > MAX_BYTES:
+        data = r.raw.read(max_bytes + 1, decode_content=True) if hasattr(r, "raw") and r.raw else r.content
+        if len(data) > max_bytes:
             raise ValueError("レスポンスが大きすぎます")
         return data
 
@@ -130,12 +130,20 @@ class Collector:
         verified = set((self.db.kv_get("verified_sources") or "").split(","))
         return [s for s in self.cfg.sources if s.get("verified") or s["id"] in verified]
 
-    def check_sources(self) -> dict[str, str]:
-        """各フィードを取得できるか検証し、成功したものだけ有効化する。"""
+    def unverified_sources(self) -> list[dict]:
+        active = {s["id"] for s in self.active_sources()}
+        return [s for s in self.cfg.sources if s["id"] not in active]
+
+    def check_sources(self, only_new: bool = False) -> dict[str, str]:
+        """各フィードを取得できるか検証し、成功したものだけ有効化する。
+        only_new=True のときは、まだ確認していない情報源だけを確認して追加する。"""
         result, ok_ids = {}, []
-        for s in self.cfg.sources:
+        targets = self.unverified_sources() if only_new else self.cfg.sources
+        if only_new:
+            ok_ids = [s["id"] for s in self.active_sources()]
+        for s in targets:
             try:
-                entries = parse_feed(self._get(s["url"]))
+                entries = parse_feed(self._get(s["url"], int(s.get("max_bytes", MAX_BYTES))))
                 result[s["id"]] = f"OK ({len(entries)}件)"
                 if entries:
                     ok_ids.append(s["id"])
@@ -148,7 +156,7 @@ class Collector:
         stats = {"new": 0, "dup": 0, "error": 0, "suspicious": 0}
         for s in self.active_sources():
             try:
-                entries = parse_feed(self._get(s["url"]))
+                entries = parse_feed(self._get(s["url"], int(s.get("max_bytes", MAX_BYTES))))
             except Exception as e:  # noqa: BLE001
                 stats["error"] += 1
                 self.db.event("warn", "collect", f"{s['id']} 取得失敗: {type(e).__name__}")

@@ -83,9 +83,19 @@ PAGE_URLS = [
 
 @pytest.fixture
 def feeds():
+    # サンプルの日付は「実行日の○日前」に置き換える（固定日付だと日がたつとテストが壊れるため）
+    from datetime import datetime, timedelta, timezone
+    from email.utils import format_datetime
+    now = datetime.now(timezone.utc)
+    rss = (FIX / "rss.xml").read_text(encoding="utf-8")
+    rss = rss.replace("Mon, 14 Dec 2026 09:00:00 +0900", format_datetime(now - timedelta(days=2)))
+    rss = rss.replace("Tue, 15 Dec 2026 10:00:00 +0900", format_datetime(now - timedelta(days=1)))
+    atom = (FIX / "atom.xml").read_text(encoding="utf-8")
+    atom = atom.replace("2026-12-13T08:00:00Z", (now - timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    atom = atom.replace("2026-12-12T08:00:00Z", (now - timedelta(days=4)).strftime("%Y-%m-%dT%H:%M:%SZ"))
     m = {
-        "https://a.example/rss": (FIX / "rss.xml").read_bytes(),
-        "https://b.example/atom": (FIX / "atom.xml").read_bytes(),
+        "https://a.example/rss": rss.encode("utf-8"),
+        "https://b.example/atom": atom.encode("utf-8"),
     }
     m.update({u: PAGE for u in PAGE_URLS})
     return FeedSession(m)

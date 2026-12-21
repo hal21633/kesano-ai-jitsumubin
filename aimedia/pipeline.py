@@ -76,8 +76,8 @@ class Pipeline:
         # 1. 情報収集（有効な情報源が無ければ先に検証して有効化）
         collector = self._collector or Collector(self.cfg, self.db)
         self._collector = collector
-        if not collector.active_sources():
-            res = collector.check_sources()
+        if collector.unverified_sources():  # 新しく追加した情報源（または前回取れなかったもの）だけ確認
+            res = collector.check_sources(only_new=True)
             self.db.event("info", "sources", "情報源を検証: " + json.dumps(res, ensure_ascii=False))
         stats = collector.collect()
         self.db.event("info", "collect", json.dumps(stats, ensure_ascii=False))

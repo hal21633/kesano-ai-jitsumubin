@@ -59,3 +59,15 @@ def test_run_lock_prevents_double_run(cfg):
             pass
     with RunLock(cfg, "t"):  # 解放後は取得できる
         pass
+
+
+def test_new_sources_are_verified_without_rechecking_old(cfg, db, feeds):
+    c = Collector(cfg, db, session=feeds)
+    cfg.sources = [dict(s, verified=False) for s in cfg.sources]
+    c.check_sources()
+    assert {s["id"] for s in c.active_sources()} == {"feed_a", "feed_b"}
+    cfg.sources.append({"id": "feed_c", "url": "https://a.example/rss", "trust": 1, "verified": False})
+    assert [s["id"] for s in c.unverified_sources()] == ["feed_c"]
+    res = c.check_sources(only_new=True)
+    assert list(res) == ["feed_c"]
+    assert {s["id"] for s in c.active_sources()} == {"feed_a", "feed_b", "feed_c"}

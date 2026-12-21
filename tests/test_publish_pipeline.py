@@ -268,3 +268,23 @@ def test_items_are_capped_per_source(cfg, db, feeds):
     items = Planner(cfg, db, LLM(cfg, db, Budget(cfg, db))).fresh_items()
     assert sum(1 for r in items if r["source_id"] == "flood") == 6
     assert any(r["source_id"] != "flood" for r in items)
+
+
+def test_source_weight_affects_score(cfg, db):
+    from aimedia.planner import Planner
+    from aimedia.llm import LLM
+    from aimedia.budget import Budget
+    cfg.sources = [{"id": "m365", "weight": 1.3}, {"id": "aws", "weight": 0.6}]
+    p = Planner(cfg, db, LLM(cfg, db, Budget(cfg, db)))
+    c = {"title": "x", "reader_value": 4, "evidence_strength": 4, "monetization_fit": 3}
+    assert p.score(c, [], ["m365"]) > p.score(c, [], ["aws"])
+    assert p.score({"title": "y", "reader_value": "高い"}, [], []) > 0  # 不正な値でも落ちない
+
+
+def test_large_feed_limit_per_source(cfg, db, feeds):
+    big = b"<rss><channel>" + b"<item><title>t</title><link>https://a.example/x</link></item>" * 40000 + b"</channel></rss>"
+    feeds.mapping["https://big.example/rss"] = big  # 約2.4MB
+    cfg.sources.append({"id": "big", "url": "https://big.example/rss", "trust": 1, "verified": True})
+    assert Collector(cfg, db, session=feeds).collect()["error"] == 1  # 既定の2MBでは受け取らない
+    cfg.sources[-1]["max_bytes"] = 6_000_000
+    assert Collector(cfg, db, session=feeds).collect()["error"] == 0
