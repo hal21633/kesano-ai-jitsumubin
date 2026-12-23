@@ -1,5 +1,6 @@
 requests>=2.31
 PyYAML>=6.0
+Pillow>=10.0        # アイキャッチ画像の作成
 pytest>=8.0
 # 任意（Search Console 連携を使う場合のみ）
 # google-auth>=2.30

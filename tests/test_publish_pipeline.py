@@ -14,7 +14,7 @@ from tests.conftest import FakeResp
 class FakeWP:
     """WordPress REST API の最小限の偽物。"""
     def __init__(self, fail_times=0):
-        self.posts, self.terms, self.headers, self.auth = {}, {}, {}, None
+        self.posts, self.terms, self.headers, self.auth, self.media = {}, {}, {}, None, {}
         self.fail_times = fail_times
         self.log = []
 
@@ -32,6 +32,14 @@ class FakeWP:
             tid = len(self.terms) + 1
             self.terms[tid] = {"id": tid, "name": json["name"]}
             return FakeResp(201, self.terms[tid])
+        if path == "/media" and method == "POST":
+            mid = 900 + len(self.media)
+            self.media[mid] = {"id": mid, "bytes": kw.get("data"), "headers": kw.get("headers")}
+            return FakeResp(201, self.media[mid])
+        if path.startswith("/media/"):
+            mid = int(path.split("/")[2])
+            self.media[mid].update(json or {})
+            return FakeResp(200, self.media[mid])
         if path == "/posts" and method == "GET":
             return FakeResp(200, [p for p in self.posts.values() if p["slug"] == params["slug"]])
         if path == "/posts" and method == "POST":
@@ -295,3 +303,44 @@ def test_streak_is_reset_after_resume(cfg, db, feeds):
     res = make_pipeline(cfg, db, feeds).daily()  # STOP ファイルは無い = 再開された状態
     assert res.status == "ok", res.message
     assert db.kv_get("reject_streak") == "0"
+
+
+def test_eyecatch_is_uploaded_and_set(cfg, db, feeds):
+    from aimedia.eyecatch import find_font
+    if not find_font():
+        pytest.skip("日本語フォントが無い環境")
+    s = FakeWP()
+    res = make_pipeline(cfg, db, feeds, WordPress(wp_cfg(cfg), session=s, sleep=lambda _: None)).daily()
+    assert res.status == "ok", res.message
+    post = next(iter(s.posts.values()))
+    media = s.media[post["featured_media"]]
+    assert media["bytes"][:8] == b"\x89PNG\r\n\x1a\n" and media["alt_text"] == post["title"]
+    art = db.one("SELECT slug FROM articles")
+    assert (cfg.root / "outbox" / f"{art['slug']}.png").exists()
+
+
+def test_eyecatch_backfill_for_existing_draft(cfg, db, feeds):
+    from aimedia.eyecatch import find_font
+    if not find_font():
+        pytest.skip("日本語フォントが無い環境")
+    s = FakeWP()
+    wp = WordPress(wp_cfg(cfg), session=s, sleep=lambda _: None)
+    s.posts[100] = {"id": 100, "slug": "old", "title": "既存の下書き", "status": "draft", "link": "https://site.example/old/"}
+    db.execute("INSERT INTO articles(idempotency_key,slug,title,body_md,category,status,created_at,wp_post_id)"
+               " VALUES('k-old','old','既存の下書き','x','AIツール更新','draft_posted','2026-12-23T00:00:00+09:00',100)")
+    (cfg.root / "STOP").write_text("x")  # 停止中でも…
+    make_pipeline(cfg, db, feeds, wp).daily()
+    assert "featured_media" not in s.posts[100]  # …停止中は何もしない
+    (cfg.root / "STOP").unlink()
+    make_pipeline(cfg, db, feeds, wp).daily()
+    assert s.posts[100].get("featured_media") in s.media
+
+
+def test_no_font_skips_image_but_posts_article(cfg, db, feeds, monkeypatch):
+    import aimedia.eyecatch as e
+    monkeypatch.setattr(e, "find_font", lambda: None)
+    s = FakeWP()
+    res = make_pipeline(cfg, db, feeds, WordPress(wp_cfg(cfg), session=s, sleep=lambda _: None)).daily()
+    assert res.status == "ok"
+    assert "featured_media" not in next(iter(s.posts.values()))
+    assert db.scalar("SELECT COUNT(*) FROM events WHERE kind='eyecatch'") >= 1

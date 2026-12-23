@@ -66,6 +66,7 @@ class Pipeline:
             with RunLock(self.cfg, "daily"):
                 run_id = self.db.start_run("daily")
                 res = self._daily_inner(run_id)
+                self._backfill_eyecatch()
                 self.db.finish_run(run_id, res.status, res.message)
                 self._track_failures(res)
         except RuntimeError as e:  # ロック取得失敗など
@@ -217,9 +218,11 @@ class Pipeline:
         # モック（テスト用定型文）は絶対に公開しない
         live = self.cfg.s("publish.mode") == "publish" and auto_ok and self.cfg.llm_mode == "live"
         when = next_publish_time(self.cfg) if live else None
+        category = topic.get("category") or self.cfg.s("publish.default_category")
+        media_id = self._eyecatch(wp, art_id, slug, draft.title, category)
         res = wp.upsert_post(slug=slug, title=draft.title, html=md_to_html(body), excerpt=meta,
-                             status="future" if live else "draft", category=topic.get("category") or
-                             self.cfg.s("publish.default_category"), tags=draft.tags, publish_at=when)
+                             status="future" if live else "draft", category=category,
+                             tags=draft.tags, publish_at=when, featured_media=media_id)
         check = wp.verify(res["id"])
         status = "published" if check["status"] in ("future", "publish") else "draft_posted"
         self.db.execute("UPDATE articles SET wp_post_id=?, url=?, status=?, published_at=? WHERE id=?",
@@ -227,6 +230,49 @@ class Pipeline:
         return RunResult("ok", f"記事 #{art_id} を WordPress に {check['status']} で保存", art_id)
 
     # ------------------------------------------------------------------
+    def _eyecatch(self, wp, art_id: int, slug: str, title: str, category: str) -> int | None:
+        """アイキャッチ画像を作ってWordPressに登録する。失敗しても記事の投稿は止めない。"""
+        done = self.db.kv_get(f"eyecatch:{art_id}")
+        if done:
+            return int(done)
+        try:
+            from .eyecatch import render
+            png = render(title, category, self.cfg.s("media.name") or "")
+            if not png:
+                self.db.event("warn", "eyecatch", "日本語フォントが無いため、アイキャッチ画像を作れませんでした")
+                return None
+            (self.cfg.root / "outbox").mkdir(exist_ok=True)
+            (self.cfg.root / "outbox" / f"{slug}.png").write_bytes(png)
+            mid = wp.upload_image(png, f"{slug}.png", title)
+            self.db.kv_set(f"eyecatch:{art_id}", str(mid))
+            return mid
+        except Exception as e:  # noqa: BLE001
+            self.db.event("warn", "eyecatch", self.cfg.redact(f"#{art_id} アイキャッチ画像の登録に失敗: {e}")[:300])
+            return None
+
+    def _backfill_eyecatch(self, limit: int = 3) -> None:
+        """画像の無い既存の記事（下書き・予約済み）に、アイキャッチ画像を後から付ける。"""
+        if not (self.cfg.wp_configured or self._wp):
+            return
+        rows = [r for r in self.db.query(
+            "SELECT id, slug, title, category, wp_post_id FROM articles "
+            "WHERE status IN ('draft_posted','published') AND wp_post_id IS NOT NULL ORDER BY id DESC LIMIT 50")
+            if not self.db.kv_get(f"eyecatch:{r['id']}")][:limit]
+        if not rows:
+            return
+        try:
+            wp = self._wp or WordPress(self.cfg)
+        except PublishError:
+            return
+        for r in rows:
+            mid = self._eyecatch(wp, r["id"], r["slug"], r["title"], r["category"] or "")
+            if mid:
+                try:
+                    wp.set_featured(r["wp_post_id"], mid)
+                    self.db.event("info", "eyecatch", f"#{r['id']} にアイキャッチ画像を設定しました")
+                except PublishError as e:
+                    self.db.event("warn", "eyecatch", self.cfg.redact(str(e))[:300])
+
     def _article_cost(self, art_id: int) -> float:
         return float(self.db.scalar("SELECT SUM(cost_usd) FROM api_calls WHERE article_id=? AND mock=0", (art_id,)))
 

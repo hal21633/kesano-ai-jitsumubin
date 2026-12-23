@@ -73,8 +73,22 @@ class WordPress:
         r = self._req("POST", f"/{taxonomy}", json={"name": name})
         return int(r.json()["id"])
 
+    def upload_image(self, png: bytes, filename: str, alt: str) -> int:
+        """画像をメディアライブラリに登録して ID を返す。"""
+        r = self._req("POST", "/media", data=png, headers={
+            "Content-Type": "image/png",
+            "Content-Disposition": f'attachment; filename="{filename}"',
+        })
+        mid = int(r.json()["id"])
+        self._req("POST", f"/media/{mid}", json={"alt_text": alt[:120]})
+        return mid
+
+    def set_featured(self, post_id: int, media_id: int) -> None:
+        self._req("POST", f"/posts/{post_id}", json={"featured_media": media_id})
+
     def upsert_post(self, *, slug: str, title: str, html: str, excerpt: str, status: str,
-                    category: str, tags: list[str], publish_at: datetime | None = None) -> dict:
+                    category: str, tags: list[str], publish_at: datetime | None = None,
+                    featured_media: int | None = None) -> dict:
         if status not in ("draft", "future", "publish"):
             raise PublishError(f"不正な status: {status}")
         payload = {
@@ -82,6 +96,8 @@ class WordPress:
             "categories": [self.term_id("categories", category)] if category else [],
             "tags": [self.term_id("tags", t) for t in tags[:5]],
         }
+        if featured_media:
+            payload["featured_media"] = featured_media
         if status == "future" and publish_at:
             payload["date"] = publish_at.strftime("%Y-%m-%dT%H:%M:%S")
         existing = self.find_by_slug(slug)
