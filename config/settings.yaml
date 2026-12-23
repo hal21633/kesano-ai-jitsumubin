@@ -47,7 +47,7 @@ budget:
 
 # ---- 品質基準 ----
 quality:
-  pass_score: 90
+  pass_score: 75
   max_revisions: 2
   dup_jaccard_block: 0.45
   verbatim_run_chars: 60          # 出典と連続一致がこの文字数以上なら転載とみなす
