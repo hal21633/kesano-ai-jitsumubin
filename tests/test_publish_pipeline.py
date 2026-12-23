@@ -288,3 +288,10 @@ def test_large_feed_limit_per_source(cfg, db, feeds):
     assert Collector(cfg, db, session=feeds).collect()["error"] == 1  # 既定の2MBでは受け取らない
     cfg.sources[-1]["max_bytes"] = 6_000_000
     assert Collector(cfg, db, session=feeds).collect()["error"] == 0
+
+
+def test_streak_is_reset_after_resume(cfg, db, feeds):
+    db.kv_set("reject_streak", "5")
+    res = make_pipeline(cfg, db, feeds).daily()  # STOP ファイルは無い = 再開された状態
+    assert res.status == "ok", res.message
+    assert db.kv_get("reject_streak") == "0"

@@ -55,6 +55,13 @@ class Pipeline:
             self.db.event("info", "daily", f"停止中のためスキップ: {why}")
             self._reports()
             return RunResult("stopped", why)
+        # 停止が解除されて再開した場合は、連続不合格・連続失敗の回数を数え直す
+        limit = int(self.cfg.s("safety.reject_streak_limit", 5))
+        fail_limit = int(self.cfg.s("safety.consecutive_failure_limit", 3))
+        if int(self.db.kv_get("reject_streak", "0")) >= limit or int(self.db.kv_get("consecutive_failures", "0")) >= fail_limit:
+            self.db.kv_set("reject_streak", "0")
+            self.db.kv_set("consecutive_failures", "0")
+            self.db.event("info", "daily", "停止の解除を確認したため、連続不合格・連続失敗の回数を数え直しました")
         try:
             with RunLock(self.cfg, "daily"):
                 run_id = self.db.start_run("daily")
