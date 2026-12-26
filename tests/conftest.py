@@ -55,6 +55,8 @@ def cfg(root, monkeypatch):
     monkeypatch.setenv("LLM_MODE", "mock")
     monkeypatch.setenv("AUTOMATION_ENABLED", "true")
     c = load_config(root)
+    # ガイド記事は曜日で動くため、通常のテストでは止めておく（専用テストで有効にする）
+    c.settings.setdefault("evergreen", {})["enabled"] = False
     c.sources = [
         {"id": "feed_a", "name": "A", "url": "https://a.example/rss", "trust": 1, "verified": True},
         {"id": "feed_b", "name": "B", "url": "https://b.example/atom", "trust": 1, "verified": True},

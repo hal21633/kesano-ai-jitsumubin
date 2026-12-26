@@ -12,6 +12,7 @@ from .budget import Budget, BudgetExceeded
 from .collector import Collector
 from .config import Config
 from .db import DB, now_iso, today
+from .evergreen import GuidePlanner, is_guide_day
 from .improve import weekly_improve
 from .llm import LLM, LLMError, RunCallLimit
 from .monetize import allowed_urls, apply_monetization, apply_paywall
@@ -121,6 +122,26 @@ class Pipeline:
             return RunResult("failed", self.cfg.redact(str(e)))
 
     def _make_article(self, llm: LLM) -> RunResult:
+        # 週1回（evergreen.weekday）は「導入を考えている人向け」ガイド記事を優先する（D31）
+        guide_note = ""
+        if is_guide_day(self.cfg):
+            gp = GuidePlanner(self.cfg, self.db, self._collector or Collector(self.cfg, self.db))
+            planned = gp.plan()
+            if planned:
+                topic, items = planned
+                gid = topic["guide_id"]
+                slug = f"guide-{gid}"
+                if self.db.one("SELECT id FROM articles WHERE slug=?", (slug,)):
+                    slug = make_slug(topic["topic_id"], topic["title"])
+                return self._produce(llm, topic, items, f"guide-{gid}", slug, "writer_guide")
+            guide_note = f"（ガイド記事は見送り: {gp.last_reason}）"
+            self.db.event("info", "guide", gp.last_reason)
+        res = self._make_news(llm)
+        if guide_note:
+            res.message = f"{res.message} {guide_note}"
+        return res
+
+    def _make_news(self, llm: LLM) -> RunResult:
         planner = Planner(self.cfg, self.db, llm)
         if not planner.plan():
             return RunResult("skipped", f"本日は記事を作成しません: {planner.last_reason}")
@@ -142,11 +163,18 @@ class Pipeline:
             self.db.event("info", "plan", msg)
             return RunResult("skipped", f"本日は記事を作成しません: {msg}")
         self.db.execute("UPDATE topics SET status='selected' WHERE id=?", (topic["topic_id"],))
+        return self._produce(llm, topic, items, f"topic-{topic['topic_id']}",
+                             make_slug(topic["topic_id"], topic["title"]), "writer")
+
+    def _produce(self, llm: LLM, topic: dict, items: list[dict], key: str, slug: str,
+                 prompt_name: str) -> RunResult:
+        """企画と材料から、執筆→審査→収益化→配信までを行う（ニュース・ガイド共通）。"""
         materials = materials_block(items)
-        key = f"topic-{topic['topic_id']}"
-        if self.db.one("SELECT id FROM articles WHERE idempotency_key=?", (key,)):
+        old = self.db.one("SELECT id, status FROM articles WHERE idempotency_key=?", (key,))
+        if old and old["status"] not in ("rejected", "failed"):
             return RunResult("skipped", "この企画は処理済み（重複実行防止）")
-        slug = make_slug(topic["topic_id"], topic["title"])
+        if old:  # 不合格だったガイド企画の再挑戦: 古い行の鍵を外して作り直す
+            self.db.execute("UPDATE articles SET idempotency_key=? WHERE id=?", (f"{key}-old{old['id']}", old["id"]))
         art_id = int(self.db.execute(
             "INSERT INTO articles(topic_id,idempotency_key,slug,title,body_md,category,tier,status,created_at)"
             " VALUES(?,?,?,?,?,?,?,'generating',?)",
@@ -161,7 +189,7 @@ class Pipeline:
             "SELECT body_md FROM articles WHERE id!=? AND body_md!='' ORDER BY id DESC LIMIT 100", (art_id,))]
         allow = allowed_urls(self.cfg)
         try:
-            draft = writer.write(topic, materials, art_id)
+            draft = writer.write(topic, materials, art_id, prompt_name=prompt_name)
             result = checker.check(draft, items, materials, past, allow, art_id)
             revisions = 0
             while not result.passed and revisions < int(self.cfg.s("quality.max_revisions", 2)):

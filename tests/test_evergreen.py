@@ -1,0 +1,79 @@
+"""導入ガイド記事（D31）のテスト。"""
+from datetime import datetime
+
+import yaml
+
+from aimedia.collector import Collector
+from aimedia.db import JST
+from aimedia.evergreen import GuidePlanner, is_guide_day, load_topics
+from aimedia.pipeline import Pipeline
+from tests.conftest import PAGE, FeedSession
+from tests.test_publish_pipeline import FakeWP, wp_cfg
+
+G1 = "https://vendor.example/business/"
+G2 = "https://vendor.example/compare/"
+GPAGE = PAGE.replace(b"<html>", "<html><head><title>サービス公式 プラン</title></head>".encode())
+
+
+def guide_setup(cfg, monkeypatch, pages=None):
+    cfg.settings["evergreen"] = {"enabled": True, "weekday": 6, "min_material_chars": 1500}
+    (cfg.root / "config" / "evergreen.yaml").write_text(yaml.safe_dump({"topics": [
+        {"id": "svc-start", "title": "サービスを小さな会社で始める前に確認すること",
+         "keyword": "サービス 導入", "category": "比較・選び方", "angle": "導入前の確認",
+         "urls": [G1, G2]},
+        {"id": "svc-two", "title": "二本目のガイド", "urls": [G1]},
+    ]}, allow_unicode=True), encoding="utf-8")
+    monkeypatch.setattr("aimedia.pipeline.is_guide_day", lambda cfg: True)
+    return FeedSession(pages if pages is not None else {G1: GPAGE, G2: GPAGE})
+
+
+def test_real_topic_file_is_valid(root):
+    from aimedia.config import load_config
+    topics = load_topics(load_config(root))
+    assert len(topics) >= 5
+    assert len({t["id"] for t in topics}) == len(topics)
+    for t in topics:
+        assert all(u.startswith("https://") for u in t["urls"])
+        assert "pricing.html" not in " ".join(t["urls"])  # robots.txt で禁止されているページは使わない
+
+
+def test_guide_day(cfg):
+    cfg.settings["evergreen"] = {"enabled": True, "weekday": 6}
+    assert is_guide_day(cfg, datetime(2026, 12, 27, 6, tzinfo=JST))       # 日曜
+    assert not is_guide_day(cfg, datetime(2026, 12, 28, 6, tzinfo=JST))   # 月曜
+    cfg.settings["evergreen"]["enabled"] = False
+    assert not is_guide_day(cfg, datetime(2026, 12, 27, 6, tzinfo=JST))
+
+
+def test_guide_article_published_and_not_repeated(cfg, db, monkeypatch):
+    session = guide_setup(cfg, monkeypatch)
+    s = FakeWP()
+    from aimedia.publisher import WordPress
+    p = Pipeline(wp_cfg(cfg), db, collector=Collector(cfg, db, session=session),
+                 wp=WordPress(cfg, session=s, sleep=lambda _: None))
+    res = p.daily()
+    assert res.status == "ok", res.message
+    art = db.one("SELECT * FROM articles WHERE id=?", (res.article_id,))
+    assert art["idempotency_key"] == "guide-svc-start" and art["slug"] == "guide-svc-start"
+    assert db.scalar("SELECT COUNT(*) FROM article_sources WHERE article_id=?", (art["id"],)) == 2
+    assert any(p_["slug"] == "guide-svc-start" for p_ in s.posts.values())
+    # 書き終わった企画は飛ばして次の企画へ
+    assert GuidePlanner(cfg, db, None).next_topic()["id"] == "svc-two"
+
+
+def test_guide_falls_back_to_news_when_pages_unavailable(cfg, db, feeds, monkeypatch):
+    guide_setup(cfg, monkeypatch, pages={})
+    p = Pipeline(cfg, db, collector=Collector(cfg, db, session=feeds))
+    res = p.daily()
+    assert res.status == "ok", res.message
+    art = db.one("SELECT * FROM articles WHERE id=?", (res.article_id,))
+    assert art["idempotency_key"].startswith("topic-")   # ニュース記事で代替
+    assert "ガイド記事は見送り" in res.message
+
+
+def test_guide_respects_robots(cfg, db, monkeypatch):
+    pages = {G1: PAGE, G2: PAGE, "https://vendor.example/robots.txt": b"User-agent: *\nDisallow: /compare/\n"}
+    session = guide_setup(cfg, monkeypatch, pages)
+    gp = GuidePlanner(cfg, db, Collector(cfg, db, session=session))
+    assert gp.fetch_page(G2) is None
+    assert gp.fetch_page(G1) is not None

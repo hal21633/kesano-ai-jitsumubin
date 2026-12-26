@@ -70,6 +70,9 @@ def source_date_text(sources: list[dict]) -> str:
     out = []
     for src in sources:
         raw = src.get("published_at")
+        if not raw and src.get("source_id") == "guide":
+            # ガイド記事は公開日の無い公式ページが材料。「〇年〇月時点」の根拠として取得日を使う
+            raw = src.get("fetched_at")
         if not raw:
             continue
         try:

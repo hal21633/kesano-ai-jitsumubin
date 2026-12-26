@@ -1,0 +1,57 @@
+# =============================================================
+# 「導入を考えている人向け」ガイド記事の企画リスト（ステップ3・D31）
+# 週に1回（settings.yaml の evergreen.weekday の曜日）、ニュース記事の代わりに
+# 上から順に1本ずつ書きます。書き終わった企画は自動で飛ばします。
+#
+# urls: 材料にする公式ページ（robots.txt で許可されたページだけ取得します）
+#   Google の料金ページ（workspace.google.com/intl/ja/pricing.html）は
+#   robots.txt で読み取りが禁止されているため使いません。
+# 料金は変わるため、記事には「公式ページを確認した日」を必ず書きます。
+# 新しい企画は、この下に同じ形で書き足せば次の回から使われます。
+# =============================================================
+
+topics:
+  - id: gws-start
+    title: "Google Workspaceを小さな会社で始める前に確認すること"
+    keyword: "Google Workspace 導入 中小企業"
+    category: "比較・選び方"
+    angle: "これから導入を検討する小さな会社向けに、プランの違い・料金の見方・AI機能の有無・試す前に決めておくことを整理する"
+    urls:
+      - https://workspace.google.com/intl/ja/business/
+      - https://knowledge.workspace.google.com/admin/getting-started/editions/compare-google-workspace-editions?hl=ja
+      - https://workspace.google.com/intl/ja/solutions/ai/
+
+  - id: m365-plans
+    title: "Microsoft 365 Businessのプランの選び方"
+    keyword: "Microsoft 365 Business プラン 比較"
+    category: "比較・選び方"
+    angle: "Business Basic・Standard・Premium・Apps for business と Copilot 付きプランの違いを、小さな会社の使い方別に整理する"
+    urls:
+      - https://www.microsoft.com/ja-jp/microsoft-365/business/compare-all-microsoft-365-business-products
+      - https://www.microsoft.com/ja-jp/microsoft-365/business/microsoft-365-business-standard
+
+  - id: m365-copilot-business
+    title: "Copilot Businessを導入する前に確認すること"
+    keyword: "Copilot Business 導入"
+    category: "比較・選び方"
+    angle: "Microsoft 365 の Copilot Business を検討している小さな会社向けに、料金の構成・できること・契約と試用の条件を整理する"
+    urls:
+      - https://www.microsoft.com/ja-jp/microsoft-365/copilot/business
+
+  - id: gws-gemini
+    title: "Google WorkspaceのGeminiで何ができるか"
+    keyword: "Google Workspace Gemini できること"
+    category: "使い方テンプレート"
+    angle: "Gmail・ドキュメント・スプレッドシート・Meet などで Gemini が何をしてくれるかを、小さな会社の業務場面ごとに整理する"
+    urls:
+      - https://workspace.google.com/intl/ja/solutions/ai/
+      - https://workspace.google.com/intl/ja/business/
+
+  - id: gws-vs-m365
+    title: "Google WorkspaceとMicrosoft 365、小さな会社はどちらを選ぶか"
+    keyword: "Google Workspace Microsoft 365 比較"
+    category: "比較・選び方"
+    angle: "両方の公式ページの情報だけを使い、料金の見方・含まれるアプリ・AI機能・人数の上限を表で比べ、向いている会社の特徴を整理する"
+    urls:
+      - https://workspace.google.com/intl/ja/business/
+      - https://www.microsoft.com/ja-jp/microsoft-365/business/compare-all-microsoft-365-business-products

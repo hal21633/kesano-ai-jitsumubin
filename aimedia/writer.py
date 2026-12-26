@@ -52,9 +52,10 @@ class Writer:
     def __init__(self, cfg: Config, llm: LLM):
         self.cfg, self.llm = cfg, llm
 
-    def write(self, topic: dict, materials: str, article_id: int | None = None) -> Draft:
+    def write(self, topic: dict, materials: str, article_id: int | None = None,
+              prompt_name: str = "writer") -> Draft:
         prompt = load_prompt(
-            self.cfg, "writer", title=topic["title"], angle=topic.get("angle", ""),
+            self.cfg, prompt_name, title=topic["title"], angle=topic.get("angle", ""),
             keyword=topic.get("keyword", ""), tier=topic.get("tier", "free"),
             min_chars=self.cfg.s("quality.min_chars", 1800), max_chars=self.cfg.s("quality.max_chars", 7000),
             materials=materials)
