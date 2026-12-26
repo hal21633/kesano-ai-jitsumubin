@@ -14,7 +14,7 @@ media:
 
 # ---- 公開設定（本番稼働の「1回だけの承認」はここを publish に変えること） ----
 publish:
-  mode: draft            # draft = WordPress に非公開の下書きで保存 / publish = 自動公開
+  mode: publish            # draft = WordPress に非公開の下書きで保存 / publish = 自動公開
   max_per_day: 1         # 1日の公開上限
   timezone: Asia/Tokyo
   post_hour: 7           # 予約公開時刻（JST）
