@@ -65,6 +65,16 @@ def parse_feed(xml_bytes: bytes) -> list[dict]:
         summary = _text(_find(it, "encoded")) or _text(_find(it, "content")) \
             or _text(_find(it, "description")) or _text(_find(it, "summary"))
         published = _parse_date(_text(_find(it, "pubDate", "published", "updated", "date")))
+        # 分類（category）も資料に含める。M365ロードマップでは、提供先のクラウド
+        # （一般企業向け Worldwide / 米国政府向け GCC 等）や開発段階がここにしか書かれていない
+        cats = []
+        for child in it:
+            if child.tag.split("}")[-1] == "category":
+                c = (child.text or child.get("term") or "").strip()
+                if c and c not in cats:
+                    cats.append(c)
+        if cats:
+            summary = f"{summary}\n[分類] {'; '.join(cats)}"
         if title and url.startswith(("http://", "https://")):
             entries.append({"title": title, "url": url, "published": published, "summary": summary})
     return entries

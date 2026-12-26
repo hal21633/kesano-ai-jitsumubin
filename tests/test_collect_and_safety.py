@@ -71,3 +71,11 @@ def test_new_sources_are_verified_without_rechecking_old(cfg, db, feeds):
     res = c.check_sources(only_new=True)
     assert list(res) == ["feed_c"]
     assert {s["id"] for s in c.active_sources()} == {"feed_a", "feed_b", "feed_c"}
+
+
+def test_rss_categories_are_kept():
+    xml = b"""<rss><channel><item><title>T</title><link>https://m.example/1</link>
+    <description>Desc</description><category>In development</category><category>GCC High</category>
+    </item></channel></rss>"""
+    e = parse_feed(xml)[0]
+    assert "[分類] In development; GCC High" in e["summary"]
