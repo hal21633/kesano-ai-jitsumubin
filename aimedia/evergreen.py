@@ -19,6 +19,7 @@ from .db import DB, JST, now_iso, today
 from .safety import detect_injection, sanitize_untrusted
 
 PAGE_MAX_CHARS = 9000
+EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 
 
 def load_topics(cfg: Config) -> list[dict]:
@@ -78,6 +79,8 @@ class GuidePlanner:
             return None
         m = re.search(r"<(main|article)[^>]*>(.*?)</\1>", html, re.IGNORECASE | re.DOTALL)
         body = sanitize_untrusted(m.group(2) if m else html, PAGE_MAX_CHARS)
+        # 画面例のメールアドレス（you@your-company.com など）を記事に写さないよう材料から外す
+        body = EMAIL_RE.sub("（メールアドレス）", body)
         if detect_injection(body):
             self.db.event("warn", "injection", f"公式ページに指示文らしき表現。使いません: {url}")
             return None

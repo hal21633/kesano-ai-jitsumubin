@@ -33,6 +33,9 @@ class ParseError(ValueError):
 def parse_draft(raw: str) -> Draft:
     if "---BODY---" not in raw:
         raise ParseError("本文区切り(---BODY---)がありません")
+    if "---SOCIAL---" not in raw:
+        # 出力上限に達して途中で切れた（出典が欠けた記事を審査に回さない）
+        raise ParseError("出力が途中で切れています（---SOCIAL--- がありません）")
     head, rest = raw.split("---BODY---", 1)
     body, _, social = rest.partition("---SOCIAL---")
 
@@ -49,8 +52,9 @@ def parse_draft(raw: str) -> Draft:
 
 
 class Writer:
-    def __init__(self, cfg: Config, llm: LLM):
+    def __init__(self, cfg: Config, llm: LLM, max_tokens: int | None = None):
         self.cfg, self.llm = cfg, llm
+        self.max_tokens = max_tokens  # ガイド記事は長いので上限を広げる（D32）
 
     def write(self, topic: dict, materials: str, article_id: int | None = None,
               prompt_name: str = "writer") -> Draft:
@@ -59,11 +63,13 @@ class Writer:
             keyword=topic.get("keyword", ""), tier=topic.get("tier", "free"),
             min_chars=self.cfg.s("quality.min_chars", 1800), max_chars=self.cfg.s("quality.max_chars", 7000),
             materials=materials)
-        raw = self.llm.complete("writer", "writer", SYSTEM, prompt, article_id=article_id)
+        raw = self.llm.complete("writer", "writer", SYSTEM, prompt, max_tokens=self.max_tokens,
+                                article_id=article_id)
         return parse_draft(raw)
 
     def revise(self, draft: Draft, issues: list[str], materials: str, article_id: int | None = None) -> Draft:
         prompt = load_prompt(self.cfg, "reviser", issues="\n".join(f"- {i}" for i in issues),
                              article=draft.as_text(), materials=materials)
-        raw = self.llm.complete("reviser", "writer", SYSTEM, prompt, article_id=article_id)
+        raw = self.llm.complete("reviser", "writer", SYSTEM, prompt, max_tokens=self.max_tokens,
+                                article_id=article_id)
         return parse_draft(raw)

@@ -154,7 +154,7 @@ class QualityChecker:
         # 架空体験・誇大・個人情報・指示混入
         for pats, label in ((FABRICATED_EXPERIENCE, "架空の体験談の疑い"), (EXAGGERATION, "誇大表現"),
                             (PII, "個人情報の疑い")):
-            hits = [m.group(0) for p in pats for m in [re.search(p, full)] if m]
+            hits = [m.group(0) for p in pats for m in re.finditer(p, full)]
             if hits:
                 blockers.append(f"{label}: {hits[:3]}")
         if detect_injection(full):

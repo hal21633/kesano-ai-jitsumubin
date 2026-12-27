@@ -77,3 +77,32 @@ def test_guide_respects_robots(cfg, db, monkeypatch):
     gp = GuidePlanner(cfg, db, Collector(cfg, db, session=session))
     assert gp.fetch_page(G2) is None
     assert gp.fetch_page(G1) is not None
+
+
+def test_truncated_output_is_rejected():
+    import pytest
+    from aimedia.writer import ParseError, parse_draft
+    with pytest.raises(ParseError):
+        parse_draft("TITLE: t\nMETA: m\nTAGS: a\n---BODY---\n## 見出し\n本文が途中で")
+
+
+
+def test_guide_page_emails_removed(cfg, db, monkeypatch):
+    page = GPAGE.replace(b"</p>", " you@your-company.com</p>".encode(), 1)
+    session = guide_setup(cfg, monkeypatch, {G1: page})
+    item = GuidePlanner(cfg, db, Collector(cfg, db, session=session)).fetch_page(G1)
+    assert "@" not in item["body_text"] and "（メールアドレス）" in item["body_text"]
+
+
+def test_guide_writer_gets_larger_output_limit(cfg, db, monkeypatch):
+    session = guide_setup(cfg, monkeypatch)
+    seen = []
+    from aimedia.llm import LLM
+    orig = LLM.complete
+    def spy(self, agent, tier, system, user, max_tokens=None, article_id=None):
+        if agent == "writer":
+            seen.append(max_tokens)
+        return orig(self, agent, tier, system, user, max_tokens=max_tokens, article_id=article_id)
+    monkeypatch.setattr(LLM, "complete", spy)
+    Pipeline(cfg, db, collector=Collector(cfg, db, session=session)).daily()
+    assert seen and seen[0] == 12000

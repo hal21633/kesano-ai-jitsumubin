@@ -183,7 +183,8 @@ class Pipeline:
             self.db.execute("INSERT OR IGNORE INTO article_sources(article_id,item_id) VALUES(?,?)", (art_id, it["id"]))
         self.db.execute("UPDATE topics SET status='done' WHERE id=?", (topic["topic_id"],))
 
-        writer = Writer(self.cfg, llm)
+        writer = Writer(self.cfg, llm, max_tokens=(
+            int(self.cfg.s("evergreen.max_output_tokens", 12000)) if prompt_name == "writer_guide" else None))
         checker = QualityChecker(self.cfg, llm)
         past = [r["body_md"] for r in self.db.query(
             "SELECT body_md FROM articles WHERE id!=? AND body_md!='' ORDER BY id DESC LIMIT 100", (art_id,))]
