@@ -106,3 +106,19 @@ def test_guide_writer_gets_larger_output_limit(cfg, db, monkeypatch):
     monkeypatch.setattr(LLM, "complete", spy)
     Pipeline(cfg, db, collector=Collector(cfg, db, session=session)).daily()
     assert seen and seen[0] == 12000
+
+
+def test_reviewer_retries_once_on_broken_json(cfg, db, monkeypatch):
+    session = guide_setup(cfg, monkeypatch)
+    from aimedia.llm import LLM
+    orig, calls = LLM.complete, []
+    def flaky(self, agent, tier, system, user, max_tokens=None, article_id=None):
+        if agent == "reviewer":
+            calls.append(max_tokens)
+            if len(calls) == 1:
+                return '{"scores": {"accuracy": 20, "source_reliability"'   # 途中で切れたJSON
+        return orig(self, agent, tier, system, user, max_tokens=max_tokens, article_id=article_id)
+    monkeypatch.setattr(LLM, "complete", flaky)
+    res = Pipeline(cfg, db, collector=Collector(cfg, db, session=session)).daily()
+    assert res.status == "ok", res.message
+    assert calls[:2] == [5000, 10000]

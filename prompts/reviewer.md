@@ -26,6 +26,8 @@
 - monetization 収益導線の自然さ: 0〜5
 
 ## 出力（JSONのみ）
+- 前置き・説明・コードフェンスを書かず、JSONだけを出力する（手順1の抜き出し結果は出力しない）
+- 各リストは重要なものから最大8件、1件80字以内
 {{"scores": {{"accuracy":0,"source_reliability":0,"usefulness":0,"originality":0,"writing":0,"seo":0,"monetization":0}},
   "unsupported_claims": ["資料で確認できない主張"],
   "factual_errors": ["資料と矛盾する記述"],

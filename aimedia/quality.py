@@ -117,8 +117,9 @@ class QualityResult:
 
 
 class QualityChecker:
-    def __init__(self, cfg: Config, llm: LLM | None):
+    def __init__(self, cfg: Config, llm: LLM | None, review_max_tokens: int | None = None):
         self.cfg, self.llm = cfg, llm
+        self.review_max_tokens = review_max_tokens  # 長いガイド記事は審査結果も長くなる（D33）
 
     # ---------- 1) 機械的検証 ----------
     def mechanical(self, draft: Draft, sources: list[dict], past_bodies: list[str],
@@ -204,10 +205,18 @@ class QualityChecker:
     # ---------- 2) 独立AI審査 ----------
     def ai_review(self, draft: Draft, materials: str, article_id: int | None) -> dict:
         prompt = load_prompt(self.cfg, "reviewer", article=draft.as_text(), materials=materials)
-        raw = self.llm.complete("reviewer", "reviewer",
-                                "あなたは独立した厳格なファクトチェッカーです。JSONのみ出力します。",
-                                prompt, article_id=article_id)
-        return extract_json(raw)
+        system = "あなたは独立した厳格なファクトチェッカーです。JSONのみ出力します。"
+        base = int(self.review_max_tokens or self.cfg.s("models.max_output_tokens.reviewer", 2500))
+        raw = self.llm.complete("reviewer", "reviewer", system, prompt, max_tokens=base, article_id=article_id)
+        try:
+            return extract_json(raw)
+        except (ValueError, json.JSONDecodeError):
+            # 審査結果が途中で切れた・形式が崩れた: 上限を広げ、短く書くよう求めて1回だけやり直す
+            raw = self.llm.complete(
+                "reviewer", "reviewer", system,
+                prompt + "\n\n前回の出力はJSONとして読めませんでした。各リスト最大5件・1件60字以内で、JSONだけを出力してください。",
+                max_tokens=base * 2, article_id=article_id)
+            return extract_json(raw)
 
     def check(self, draft: Draft, sources: list[dict], materials: str, past_bodies: list[str],
               allowed_urls: set[str], article_id: int | None = None) -> QualityResult:

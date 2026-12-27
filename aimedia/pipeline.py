@@ -185,7 +185,8 @@ class Pipeline:
 
         writer = Writer(self.cfg, llm, max_tokens=(
             int(self.cfg.s("evergreen.max_output_tokens", 12000)) if prompt_name == "writer_guide" else None))
-        checker = QualityChecker(self.cfg, llm)
+        checker = QualityChecker(self.cfg, llm, review_max_tokens=(
+            int(self.cfg.s("evergreen.review_max_tokens", 5000)) if prompt_name == "writer_guide" else None))
         past = [r["body_md"] for r in self.db.query(
             "SELECT body_md FROM articles WHERE id!=? AND body_md!='' ORDER BY id DESC LIMIT 100", (art_id,))]
         allow = allowed_urls(self.cfg)
