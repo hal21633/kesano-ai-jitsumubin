@@ -89,7 +89,7 @@ month,label,amount_jpy
 ## 手順9: テスト期間（5日）→ 本番の承認（1回だけ）
 1. 5日間は `publish.mode: draft` のまま。WordPress に**下書き**がたまります
 2. `reports/review_list.md`（記事・点数・費用・問題点の一覧）と、WordPress の下書きを読む
-3. 問題なければ `config/settings.yaml` の `mode: draft` を `mode: publish` に変更して Commit → **これが本番承認です**。以後は毎朝7時に自動で予約公開されます
+3. 問題なければ `config/settings.yaml` の `mode: draft` を `mode: publish` に変更して Commit → **これが本番承認です**。以後は毎朝の処理が終わりしだい（通常6〜7時台）自動で公開されます
 
 ## 手順10（任意）: Search Console と通知メール
 - Search Console: https://search.google.com/search-console でサイトを登録 → Google Cloud でサービスアカウントを作成 → JSON鍵を Secrets の `GSC_SERVICE_ACCOUNT_JSON` に、`sc-domain:あなたのドメイン` を `GSC_SITE_URL` に登録 → Search Console の「ユーザーと権限」にサービスアカウントのメールを追加

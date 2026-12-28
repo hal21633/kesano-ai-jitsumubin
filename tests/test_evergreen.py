@@ -122,3 +122,22 @@ def test_reviewer_retries_once_on_broken_json(cfg, db, monkeypatch):
     res = Pipeline(cfg, db, collector=Collector(cfg, db, session=session)).daily()
     assert res.status == "ok", res.message
     assert calls[:2] == [5000, 10000]
+
+
+def test_live_publish_is_immediate_not_scheduled(cfg, db, monkeypatch):
+    """予約投稿は低アクセスのサイトで公開されないことがあるため、すぐ公開する（D34）。"""
+    session = guide_setup(cfg, monkeypatch)
+    s = FakeWP()
+    from aimedia.publisher import WordPress
+    c = wp_cfg(cfg)
+    c.settings["publish"]["mode"] = "publish"
+    monkeypatch.setattr(type(c), "llm_mode", property(lambda self: "live"))
+    from aimedia.llm import LLM
+    monkeypatch.setattr(LLM, "mock", property(lambda self: True))   # 課金APIは呼ばない
+    p = Pipeline(c, db, collector=Collector(c, db, session=session),
+                 wp=WordPress(c, session=s, sleep=lambda _: None))
+    res = p.daily()
+    posted = [x for x in s.posts.values()]
+    assert posted, res.message
+    assert all(x["status"] in ("publish", "draft") for x in posted)
+    assert not any(x["status"] == "future" for x in posted)

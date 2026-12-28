@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -11,7 +12,7 @@ from .analytics import (fetch_search_console, import_fixed_costs_csv, import_mem
 from .budget import Budget, BudgetExceeded
 from .collector import Collector
 from .config import Config
-from .db import DB, now_iso, today
+from .db import DB, JST, now_iso, today
 from .evergreen import GuidePlanner, is_guide_day
 from .improve import weekly_improve
 from .llm import LLM, LLMError, RunCallLimit
@@ -19,7 +20,7 @@ from .monetize import allowed_urls, apply_monetization, apply_paywall
 from .notifier import flush_critical
 from .planner import Planner
 from .prompts import materials_block
-from .publisher import PublishError, WordPress, next_publish_time
+from .publisher import PublishError, WordPress
 from .quality import QualityChecker, final_gate
 from .reporting import dashboard, review_list, weekly_report, write
 from .safety import RunLock, emergency_stop, is_stopped
@@ -247,12 +248,14 @@ class Pipeline:
         wp = self._wp or WordPress(self.cfg)
         # モック（テスト用定型文）は絶対に公開しない
         live = self.cfg.s("publish.mode") == "publish" and auto_ok and self.cfg.llm_mode == "live"
-        when = next_publish_time(self.cfg) if live else None
+        # 予約投稿（future）は WordPress の内部タイマーが訪問者のアクセスで動く仕組みのため、
+        # アクセスの少ないサイトでは時刻を過ぎても公開されないことがある。処理の直後にそのまま公開する（D34）
+        when = datetime.now(JST) if live else None
         category = topic.get("category") or self.cfg.s("publish.default_category")
         media_id = self._eyecatch(wp, art_id, slug, draft.title, category)
         res = wp.upsert_post(slug=slug, title=draft.title, html=md_to_html(body), excerpt=meta,
-                             status="future" if live else "draft", category=category,
-                             tags=draft.tags, publish_at=when, featured_media=media_id)
+                             status="publish" if live else "draft", category=category,
+                             tags=draft.tags, publish_at=None, featured_media=media_id)
         check = wp.verify(res["id"])
         status = "published" if check["status"] in ("future", "publish") else "draft_posted"
         self.db.execute("UPDATE articles SET wp_post_id=?, url=?, status=?, published_at=? WHERE id=?",
