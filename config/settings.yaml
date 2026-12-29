@@ -42,7 +42,7 @@ budget:
   restrict_ratio: 0.90    # 90% で有料モデル（Opus/Sonnet）停止
   hard_stop_ratio: 0.95   # 95% で全API停止（集計遅延・為替の余裕）
   daily_cap_jpy: 250      # 1日あたりのAPI上限（暴走防止）
-  max_api_calls_per_run: 12
+  max_api_calls_per_run: 20
   max_retries: 3
 
 # ---- 品質基準 ----
