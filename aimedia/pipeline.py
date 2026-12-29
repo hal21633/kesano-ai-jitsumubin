@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -27,6 +28,15 @@ from .safety import RunLock, emergency_stop, is_stopped
 from .seo import add_internal_links, keyword_conflicts, make_slug, related_articles, trim_meta
 from .textutil import md_to_html
 from .writer import ParseError, Writer
+
+
+def us_gov_only(item: dict) -> bool:
+    """M365ロードマップの [分類] が GCC / GCC High / DoD だけで、一般企業向け（Worldwide）が無い項目。"""
+    m = re.search(r"\[分類\]([^\n]*)", item.get("body_text") or "")
+    if not m:
+        return False
+    cats = m.group(1)
+    return bool(re.search(r"\bGCC\b|\bDoD\b", cats)) and "Worldwide" not in cats
 
 
 RETRY_MIN_CALLS = 7   # 書き直し1本に必要なAPI呼び出しの目安（執筆1＋審査3＋修正2＋再審査1）
@@ -159,6 +169,11 @@ class Pipeline:
                 break
             rows = [dict(r) for r in self.db.query(
                 f"SELECT * FROM source_items WHERE id IN ({','.join('?' * len(cand['item_ids']))})", cand["item_ids"])]
+            if rows and all(us_gov_only(r) for r in rows):
+                # 米国政府機関向けクラウド（GCC 等）だけの項目は日本の読者に当てはまらない（D36）
+                thin.append(f"{cand.get('title', '')[:30]}（米国政府向けのみ）")
+                self.db.execute("UPDATE topics SET status='skipped' WHERE id=?", (cand["topic_id"],))
+                continue
             rows = [self._collector.enrich(r) if self._collector else r for r in rows]
             size = sum(len(r["body_text"]) for r in rows)
             if size < min_chars:
@@ -189,7 +204,7 @@ class Pipeline:
                 self.db.event("info", "quality", "不合格のため、次の候補で書き直します")
         if rejected:
             return RunResult("skipped", " / ".join(rejected)[:600], None)
-        msg = f"候補はいずれも資料が短すぎるため見送り: {'; '.join(thin)}"
+        msg = f"候補はいずれも資料が短すぎる・対象外のため見送り: {'; '.join(thin)}"
         self.db.event("info", "plan", msg)
         return RunResult("skipped", f"本日は記事を作成しません: {msg}")
 

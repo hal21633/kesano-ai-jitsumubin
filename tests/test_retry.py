@@ -62,3 +62,10 @@ def test_unsupported_sentence_removed_then_passes(cfg, db, feeds, monkeypatch):
     assert res.status == "ok", (res.message, [dict(r) for r in db.query("SELECT kind,message FROM events")])
     body = db.scalar("SELECT body_md FROM articles WHERE id=?", (res.article_id,))
     assert "これまでは別の手順" not in body
+
+
+def test_us_government_only_items_are_skipped():
+    from aimedia.pipeline import us_gov_only
+    assert us_gov_only({"body_text": "要約\n[分類] GCC; GCC High; Microsoft Copilot Studio; In development"})
+    assert not us_gov_only({"body_text": "要約\n[分類] Worldwide (Standard Multi-Tenant); GCC; Teams"})
+    assert not us_gov_only({"body_text": "分類のない記事"})
