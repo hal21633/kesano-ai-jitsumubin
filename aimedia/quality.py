@@ -111,6 +111,7 @@ class QualityResult:
     issues: list[str] = field(default_factory=list)
     scores: dict = field(default_factory=dict)
     mechanical: dict = field(default_factory=dict)
+    unsupported: list = field(default_factory=list)   # AI審査が「根拠なし」とした主張（D35）
 
     def to_json(self) -> str:
         return json.dumps(self.__dict__, ensure_ascii=False)
@@ -243,4 +244,44 @@ class QualityChecker:
             issues.append(f"誇張の可能性: {rv['exaggeration'][:3]}")
         issues += [i for i in rv.get("issues", []) if i]
         passed = not blockers and score >= float(self.cfg.s("quality.pass_score", 90))
-        return QualityResult(passed, score, blockers, issues, scores, info)
+        return QualityResult(passed, score, blockers, issues, scores, info,
+                             [v for v in rv.get("unsupported_claims", []) if v])
+
+
+_SENT_SPLIT = re.compile(r"(?<=[。！？])")
+
+
+def _claim_phrases(claim: str) -> list[str]:
+    """審査コメントから、記事中の文を探すための引用部分（「…」）を取り出す。"""
+    quoted = [q.strip("。") for q in re.findall(r"「([^「」]{6,})」", str(claim))]
+    # 審査コメントは語尾を言い換えて引用することがあるため、引用の前7割（10字以上）でも探す
+    return quoted + [q[:max(10, int(len(q) * 0.7))] for q in quoted if len(q) >= 14]
+
+
+def remove_unsupported_sentences(body: str, claims: list) -> tuple[str, int]:
+    """根拠なしとされた主張を含む文だけを本文から取り除く（出典・見出し・表は触らない）。D35"""
+    phrases = [p for c in claims for p in _claim_phrases(c)]
+    if not phrases:
+        return body, 0
+    out, removed, in_sources = [], 0, False
+    for line in body.split("\n"):
+        st = line.strip()
+        if st.startswith("#"):
+            in_sources = "出典" in st
+            out.append(line)
+            continue
+        if in_sources or st.startswith("|") or not st:
+            out.append(line)
+            continue
+        prefix = re.match(r"^\s*(?:[-*]|\d+\.)\s+", line)
+        head = prefix.group(0) if prefix else ""
+        sents = [x for x in _SENT_SPLIT.split(line[len(head):]) if x]
+        keep = [x for x in sents if not any(p in x for p in phrases)]
+        if len(keep) == len(sents):
+            out.append(line)
+            continue
+        removed += len(sents) - len(keep)
+        rest = "".join(keep).strip()
+        if rest:
+            out.append(head + rest)
+    return "\n".join(out), removed

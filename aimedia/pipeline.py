@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from . import backup as bk
@@ -21,12 +21,15 @@ from .notifier import flush_critical
 from .planner import Planner
 from .prompts import materials_block
 from .publisher import PublishError, WordPress
-from .quality import QualityChecker, final_gate
+from .quality import QualityChecker, final_gate, remove_unsupported_sentences
 from .reporting import dashboard, review_list, weekly_report, write
 from .safety import RunLock, emergency_stop, is_stopped
 from .seo import add_internal_links, keyword_conflicts, make_slug, related_articles, trim_meta
 from .textutil import md_to_html
 from .writer import ParseError, Writer
+
+
+RETRY_MIN_CALLS = 7   # 書き直し1本に必要なAPI呼び出しの目安（執筆1＋審査3＋修正2＋再審査1）
 
 
 @dataclass
@@ -147,25 +150,48 @@ class Pipeline:
         if not planner.plan():
             return RunResult("skipped", f"本日は記事を作成しません: {planner.last_reason}")
         # 点数の高い候補から順に、公式ページ本文で材料を厚くし、十分な材料がある最初の候補を採用する
+        # 不合格になったら、同じ実行の中で次の候補でもう一度書く（D35。1日の予算上限の範囲内）
         min_chars = int(self.cfg.s("planning.min_material_chars", 800))
-        topic, items, thin = None, [], []
-        for cand in planner.candidates[:3]:
+        attempts_left = 1 + int(self.cfg.s("quality.retry_next_topic", 1))
+        thin, rejected = [], []
+        for cand in planner.candidates[:4]:
+            if attempts_left <= 0:
+                break
             rows = [dict(r) for r in self.db.query(
                 f"SELECT * FROM source_items WHERE id IN ({','.join('?' * len(cand['item_ids']))})", cand["item_ids"])]
             rows = [self._collector.enrich(r) if self._collector else r for r in rows]
             size = sum(len(r["body_text"]) for r in rows)
-            if size >= min_chars:
-                topic, items = cand, rows
+            if size < min_chars:
+                thin.append(f"{cand.get('title', '')[:30]}（資料{size}字）")
+                self.db.execute("UPDATE topics SET status='skipped' WHERE id=?", (cand["topic_id"],))
+                continue
+            if rejected and llm.max_calls - llm.calls_this_run < RETRY_MIN_CALLS:
+                self.db.event("info", "quality", "API呼び出しの残り回数が足りないため、次の候補での書き直しは見送り")
                 break
-            thin.append(f"{cand.get('title', '')[:30]}（資料{size}字）")
-            self.db.execute("UPDATE topics SET status='skipped' WHERE id=?", (cand["topic_id"],))
-        if not topic:
-            msg = f"候補はいずれも資料が短すぎるため見送り: {'; '.join(thin)}"
-            self.db.event("info", "plan", msg)
-            return RunResult("skipped", f"本日は記事を作成しません: {msg}")
-        self.db.execute("UPDATE topics SET status='selected' WHERE id=?", (topic["topic_id"],))
-        return self._produce(llm, topic, items, f"topic-{topic['topic_id']}",
-                             make_slug(topic["topic_id"], topic["title"]), "writer")
+            self.db.execute("UPDATE topics SET status='selected' WHERE id=?", (cand["topic_id"],))
+            attempts_left -= 1
+            try:
+                res = self._produce(llm, cand, rows, f"topic-{cand['topic_id']}",
+                                    make_slug(cand["topic_id"], cand["title"]), "writer")
+            except (RunCallLimit, BudgetExceeded) as e:
+                if not rejected:
+                    raise
+                # 書き直しの途中で上限に達した: 1本目の不合格理由を返す（失敗扱いにしない）
+                self.db.event("info", "quality", f"書き直しを中断: {e}")
+                break
+            art = self.db.one("SELECT status FROM articles WHERE id=?", (res.article_id,)) if res.article_id else None
+            if not (art and art["status"] == "rejected"):
+                if rejected:
+                    res.message = f"{res.message}（1本目は不合格のため差し替え: {rejected[0]}）"
+                return res
+            rejected.append(res.message[:160])
+            if attempts_left > 0:
+                self.db.event("info", "quality", "不合格のため、次の候補で書き直します")
+        if rejected:
+            return RunResult("skipped", " / ".join(rejected)[:600], None)
+        msg = f"候補はいずれも資料が短すぎるため見送り: {'; '.join(thin)}"
+        self.db.event("info", "plan", msg)
+        return RunResult("skipped", f"本日は記事を作成しません: {msg}")
 
     def _produce(self, llm: LLM, topic: dict, items: list[dict], key: str, slug: str,
                  prompt_name: str) -> RunResult:
@@ -189,7 +215,8 @@ class Pipeline:
         checker = QualityChecker(self.cfg, llm, review_max_tokens=(
             int(self.cfg.s("evergreen.review_max_tokens", 5000)) if prompt_name == "writer_guide" else None))
         past = [r["body_md"] for r in self.db.query(
-            "SELECT body_md FROM articles WHERE id!=? AND body_md!='' ORDER BY id DESC LIMIT 100", (art_id,))]
+            "SELECT body_md FROM articles WHERE id!=? AND body_md!='' AND status NOT IN ('rejected','failed')"
+            " ORDER BY id DESC LIMIT 100", (art_id,))]
         allow = allowed_urls(self.cfg)
         try:
             draft = writer.write(topic, materials, art_id, prompt_name=prompt_name)
@@ -201,6 +228,15 @@ class Pipeline:
                 revisions += 1
                 draft = writer.revise(draft, result.blockers + result.issues, materials, art_id)
                 result = checker.check(draft, items, materials, past, allow, art_id)
+            # 点数は合格で、残った問題が「根拠のない一文」だけなら、その文を消してもう一度だけ審査する（D35）
+            pass_score = float(self.cfg.s("quality.pass_score", 90))
+            if (not result.passed and result.unsupported and result.score >= pass_score
+                    and all(b.startswith("出典で確認できない主張") for b in result.blockers)):
+                new_body, n = remove_unsupported_sentences(draft.body, result.unsupported)
+                if n:
+                    self.db.event("info", "quality", f"#{art_id} 根拠のない{n}文を削除して再審査")
+                    draft = replace(draft, body=new_body)
+                    result = checker.check(draft, items, materials, past, allow, art_id)
         except ParseError as e:
             self._finish_article(art_id, "rejected", None, {"blockers": [f"出力形式エラー: {e}"]}, 0)
             return RunResult("skipped", f"記事の出力形式エラー: {e}", art_id)
