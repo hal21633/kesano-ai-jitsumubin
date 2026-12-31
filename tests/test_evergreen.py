@@ -84,6 +84,20 @@ def test_truncated_output_is_rejected():
     from aimedia.writer import ParseError, parse_draft
     with pytest.raises(ParseError):
         parse_draft("TITLE: t\nMETA: m\nTAGS: a\n---BODY---\n## 見出し\n本文が途中で")
+    with pytest.raises(ParseError):   # 出典の途中で切れた
+        parse_draft("TITLE: t\nMETA: m\nTAGS: a\n---BODY---\n## 見出し\n本文\n## 出典\n- https://ex.com/a\n- Microsoft 365 ロード")
+
+
+def test_missing_social_only_is_accepted():
+    from aimedia.writer import parse_draft
+    d = parse_draft("TITLE: t\nMETA: 紹介文の代わり\nTAGS: a\n---BODY---\n## 見出し\n本文\n## 出典\n- https://ex.com/a\n")
+    assert d.social == "紹介文の代わり" and d.body.endswith("https://ex.com/a")
+
+
+def test_prompt_length_fits_output_limit(cfg):
+    from aimedia.writer import Writer
+    assert Writer(cfg, None).target_max_chars() <= 6000 * 0.6
+    assert Writer(cfg, None, max_tokens=12000).target_max_chars() == min(7200, cfg.s("quality.max_chars", 7000))
 
 
 
